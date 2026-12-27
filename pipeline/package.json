@@ -1,0 +1,11 @@
+{
+  "name": "gitreel-pipeline",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "build:seed": "node src/build-pool.mjs --seed-only --out out --seed-out ../android/app/src/main/assets/seed",
+    "build:full": "node src/build-pool.mjs --full --out out"
+  }
+}
