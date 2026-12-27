@@ -1,0 +1,7 @@
+name = "gitreel-accelerator"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+
+[vars]
+# Optional: point to your public GitHub Pages / Raw shard base URL
+# ALLOWED_SHARD_ORIGIN = "https://raw.githubusercontent.com/<owner>/<repo>/data"
