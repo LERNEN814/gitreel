@@ -1,0 +1,58 @@
+name: Build Sharded Feed Pool
+
+on:
+  schedule:
+    - cron: "17 */2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: gitreel-feed-pipeline
+  cancel-in-progress: false
+
+jobs:
+  build-shards:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Restore incremental translation cache
+        uses: actions/cache@v4
+        with:
+          path: pipeline/state
+          key: gitreel-translate-cache-${{ github.run_id }}
+          restore-keys: |
+            gitreel-translate-cache-
+
+      - name: Run pipeline tests
+        working-directory: pipeline
+        run: npm test
+
+      - name: Build sharded feed pool
+        working-directory: pipeline
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          LLM_BASE_URL: ${{ secrets.LLM_BASE_URL }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          LLM_MODEL: ${{ secrets.LLM_MODEL }}
+        run: node src/build-pool.mjs --full --out out --state state/cache.json
+
+      - name: Publish shards to orphan data branch
+        run: |
+          git config user.name "gitreel-bot"
+          git config user.email "bot@gitreel.local"
+          TMP_DIR=$(mktemp -d)
+          cp -r pipeline/out/* "$TMP_DIR/"
+          git checkout --orphan data-publish
+          git rm -rf . >/dev/null 2>&1 || true
+          cp -r "$TMP_DIR"/* .
+          git add -A
+          git commit -m "chore(data): update shards $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          git push --force origin HEAD:refs/heads/data
