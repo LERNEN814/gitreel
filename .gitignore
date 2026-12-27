@@ -1,0 +1,12 @@
+.superpowers/
+.worktrees/
+pipeline/out/
+pipeline/state/
+node_modules/
+android/.gradle/
+android/.idea/
+android/local.properties
+android/**/build/
+*.iml
+.DS_Store
+Thumbs.db
