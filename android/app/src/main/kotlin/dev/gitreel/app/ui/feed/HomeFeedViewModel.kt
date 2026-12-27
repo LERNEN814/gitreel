@@ -45,6 +45,10 @@ class HomeFeedViewModel(
   private val preferencesFlow: Flow<UserPreferences>,
   private val markOnboardingCompleted: suspend () -> Unit,
   private val onPrewarmMedia: (List<RepoCard>, Int) -> Unit = { _, _ -> },
+  private val readFollowedOwners: suspend () -> Set<String> = { emptySet() },
+  private val writeFollowedOwners: suspend (Set<String>) -> Unit = {},
+  private val fetchRemoteFollowing: suspend () -> Set<String>? = { null },
+  private val fetchRemoteStarredIds: suspend () -> Set<Long>? = { null },
   private val nowProvider: () -> Long = { System.currentTimeMillis() },
 ) : ViewModel() {
 
@@ -65,13 +69,35 @@ class HomeFeedViewModel(
       refreshChannelTabs()
       loadSavedSets()
       subscribeChannel("recommend")
+      if (authRepository.isSignedIn) {
+        hydrateRemoteSocialState()
+      }
     }
   }
 
   private suspend fun loadSavedSets() {
     val starred = feedRepository.storage.getSavedIds("starred")
     val later = feedRepository.storage.getSavedIds("later")
-    _uiState.update { it.copy(starredIds = starred, watchLaterIds = later) }
+    val followed = readFollowedOwners()
+    _uiState.update { it.copy(starredIds = starred, watchLaterIds = later, followedOwners = followed) }
+  }
+
+  private suspend fun hydrateRemoteSocialState() {
+    if (!authRepository.isSignedIn) return
+    val remoteFollows = runCatching { fetchRemoteFollowing() }.getOrNull()
+    if (remoteFollows != null) {
+      val mergedFollows = remoteFollows.map { it.lowercase() }.toSet()
+      writeFollowedOwners(mergedFollows)
+      _uiState.update { it.copy(followedOwners = mergedFollows) }
+    }
+    val remoteStarred = runCatching { fetchRemoteStarredIds() }.getOrNull()
+    if (remoteStarred != null && remoteStarred.isNotEmpty()) {
+      val now = nowProvider()
+      for (id in remoteStarred) {
+        feedRepository.storage.setSaved(id, "starred", true, now)
+      }
+      _uiState.update { it.copy(starredIds = it.starredIds + remoteStarred) }
+    }
   }
 
   suspend fun refreshChannelTabs() {
@@ -152,18 +178,40 @@ class HomeFeedViewModel(
     }
   }
 
+  fun onHostStopped() {
+    val active = settledRepo ?: return
+    val since = settledSinceMs
+    if (since <= 0L) return
+    val dwellMs = (nowProvider() - since).coerceAtLeast(0L)
+    settledSinceMs = 0L
+    viewModelScope.launch {
+      if (dwellMs >= 1_500L) {
+        feedRepository.markSeen(active.id, dwellMs)
+      }
+      if (dwellMs >= 6_000L) {
+        feedRepository.recordSignal(active, FeedbackSignal.DWELL_LONG)
+      }
+    }
+  }
+
   fun onCarouselCompleted(repo: RepoCard) {
     viewModelScope.launch { feedRepository.recordSignal(repo, FeedbackSignal.CAROUSEL_COMPLETE) }
   }
 
-  fun onStarTap(repo: RepoCard) {
+  fun onStarTap(repo: RepoCard, forceStar: Boolean = false) {
     if (!authRepository.isSignedIn) {
-      authRepository.holdPendingAction(PendingGitHubAction.Star(repo.fullName, star = true))
+      authRepository.holdPendingAction(
+        PendingGitHubAction.Star(repo.fullName, star = true, repoId = repo.id, repo = repo),
+      )
       _uiState.update { it.copy(showLoginSheet = true) }
       return
     }
     val currentlyStarred = repo.id in _uiState.value.starredIds
-    val target = !currentlyStarred
+    if (forceStar && currentlyStarred) {
+      _uiState.update { it.copy(toastMessage = "已 Star ${repo.name}") }
+      return
+    }
+    val target = if (forceStar) true else !currentlyStarred
     _uiState.update { cur ->
       val next = if (target) cur.starredIds + repo.id else cur.starredIds - repo.id
       cur.copy(starredIds = next, toastMessage = if (target) "已 Star ${repo.name}" else "已取消 Star")
@@ -185,7 +233,9 @@ class HomeFeedViewModel(
 
   fun onForkTap(repo: RepoCard) {
     if (!authRepository.isSignedIn) {
-      authRepository.holdPendingAction(PendingGitHubAction.Fork(repo.fullName))
+      authRepository.holdPendingAction(
+        PendingGitHubAction.Fork(repo.fullName, repoId = repo.id, repo = repo),
+      )
       _uiState.update { it.copy(showLoginSheet = true) }
       return
     }
@@ -209,13 +259,15 @@ class HomeFeedViewModel(
     val key = owner.lowercase()
     val currentlyFollowing = key in _uiState.value.followedOwners
     val target = !currentlyFollowing
+    val optimistic = if (target) _uiState.value.followedOwners + key else _uiState.value.followedOwners - key
     _uiState.update { cur ->
-      val next = if (target) cur.followedOwners + key else cur.followedOwners - key
-      cur.copy(followedOwners = next, toastMessage = if (target) "已关注 @$owner" else "已取消关注 @$owner")
+      cur.copy(followedOwners = optimistic, toastMessage = if (target) "已关注 @$owner" else "已取消关注 @$owner")
     }
     viewModelScope.launch {
       val res = authRepository.toggleFollow(owner, target)
-      if (res.isFailure) {
+      if (res.isSuccess) {
+        writeFollowedOwners(optimistic)
+      } else {
         _uiState.update { cur ->
           val rolled = if (currentlyFollowing) cur.followedOwners + key else cur.followedOwners - key
           cur.copy(followedOwners = rolled, toastMessage = "关注操作失败")
@@ -266,15 +318,50 @@ class HomeFeedViewModel(
     _uiState.update { it.copy(detailRepo = null) }
   }
 
+  fun requestLoginSheet() {
+    _uiState.update { it.copy(showLoginSheet = true) }
+  }
+
   fun dismissLoginSheet(completedLogin: Boolean) {
     _uiState.update { it.copy(showLoginSheet = false) }
     if (!completedLogin) {
       authRepository.cancelPendingAction()
     } else {
       viewModelScope.launch {
-        val ran = authRepository.consumeAndExecutePending()
+        val executed = authRepository.consumeAndExecutePendingAction()
+        when (executed) {
+          is PendingGitHubAction.Star -> {
+            if (executed.repoId > 0L) {
+              feedRepository.storage.setSaved(executed.repoId, "starred", executed.star, nowProvider())
+              _uiState.update { cur ->
+                val next = if (executed.star) cur.starredIds + executed.repoId else cur.starredIds - executed.repoId
+                cur.copy(starredIds = next)
+              }
+            }
+            executed.repo?.let {
+              feedRepository.recordSignal(it, if (executed.star) FeedbackSignal.STAR else FeedbackSignal.UNSTAR)
+            }
+          }
+          is PendingGitHubAction.Fork -> {
+            executed.repo?.let { feedRepository.recordSignal(it, FeedbackSignal.FORK) }
+          }
+          is PendingGitHubAction.Follow -> {
+            val key = executed.login.lowercase()
+            val updated = if (executed.follow) {
+              _uiState.value.followedOwners + key
+            } else {
+              _uiState.value.followedOwners - key
+            }
+            writeFollowedOwners(updated)
+            _uiState.update { it.copy(followedOwners = updated) }
+          }
+          null -> Unit
+        }
         loadSavedSets()
-        if (ran) _uiState.update { it.copy(toastMessage = "登录成功，已自动完成刚才的操作") }
+        hydrateRemoteSocialState()
+        if (executed != null) {
+          _uiState.update { it.copy(toastMessage = "登录成功，已自动完成刚才的操作") }
+        }
       }
     }
   }

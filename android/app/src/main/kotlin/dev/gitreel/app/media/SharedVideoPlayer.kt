@@ -6,12 +6,45 @@ import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 
 /**
+ * Pure JVM-testable coordination state ensuring an outgoing video card's onDispose
+ * never pauses a newly settled video card sharing the singleton ExoPlayer.
+ */
+class VideoSessionCoordinator {
+  var activeUrl: String? = null
+    private set
+  var isPlaying: Boolean = false
+    private set
+
+  fun onBound(url: String, playWhenReady: Boolean) {
+    activeUrl = url
+    isPlaying = playWhenReady
+  }
+
+  fun shouldPauseFor(url: String): Boolean {
+    if (activeUrl == url) {
+      isPlaying = false
+      return true
+    }
+    return false
+  }
+
+  fun onPauseAll() {
+    isPlaying = false
+  }
+
+  fun onRelease() {
+    activeUrl = null
+    isPlaying = false
+  }
+}
+
+/**
  * Single reusable Media3 ExoPlayer pool: at most ONE hardware video decoder is alive
  * across the entire feed, bound strictly to the settled page's active video slide.
  */
 class SharedVideoPlayer(private val context: Context) {
   private var player: ExoPlayer? = null
-  private var currentUrl: String? = null
+  private val coordinator = VideoSessionCoordinator()
 
   fun acquire(): ExoPlayer {
     return player ?: ExoPlayer.Builder(context.applicationContext).build().also { exo ->
@@ -23,20 +56,28 @@ class SharedVideoPlayer(private val context: Context) {
 
   fun bind(videoUrl: String, playWhenReady: Boolean) {
     val exo = acquire()
-    if (currentUrl != videoUrl) {
-      currentUrl = videoUrl
+    val urlChanged = coordinator.activeUrl != videoUrl
+    coordinator.onBound(videoUrl, playWhenReady)
+    if (urlChanged) {
       exo.setMediaItem(ExoMediaItem.fromUri(videoUrl))
       exo.prepare()
     }
     exo.playWhenReady = playWhenReady
   }
 
+  fun pauseIfUrl(videoUrl: String) {
+    if (coordinator.shouldPauseFor(videoUrl)) {
+      player?.playWhenReady = false
+    }
+  }
+
   fun pause() {
+    coordinator.onPauseAll()
     player?.playWhenReady = false
   }
 
   fun release() {
-    currentUrl = null
+    coordinator.onRelease()
     player?.release()
     player = null
   }

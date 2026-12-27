@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import fs from "node:fs/promises";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { execSync } from "node:child_process";
 import { parseReadme, flagHeavyMedia, rawGithubUrl } from "./readme-parser.mjs";
 import { computeAccentRgb } from "./accent-color.mjs";
@@ -9,6 +10,7 @@ import { translateIncrementally, createOpenAiLlmTranslator } from "./translator.
 import { writeShards } from "./shard-writer.mjs";
 
 const DAY_MS = 86_400_000;
+const ROLLING_POOL_TTL_MS = 7 * DAY_MS;
 
 function parseArgs(argv) {
   const opts = { seedOnly: false, out: "out", seedOut: null, state: "state/cache.json" };
@@ -71,32 +73,93 @@ function buildQueries(seedOnly) {
   ];
 }
 
-async function searchGithub(query, headers, perPage = 50) {
+export function buildSearchSpecs(seedOnly) {
+  const queries = buildQueries(seedOnly);
+  return queries.map((query) => ({
+    query,
+    perPage: seedOnly ? 45 : 100,
+    pages: seedOnly ? 1 : 2,
+  }));
+}
+
+export function mergeRollingPool(freshEnriched, cachedPool = {}, nowMs = Date.now()) {
+  const nextPool = {};
+  const byId = new Map();
+
+  for (const [key, entry] of Object.entries(cachedPool || {})) {
+    if (!entry?.item || !Number.isFinite(entry.enriched_at)) continue;
+    if (nowMs - entry.enriched_at > ROLLING_POOL_TTL_MS) continue;
+    nextPool[key] = entry;
+    byId.set(entry.item.id, entry.item);
+  }
+
+  for (const item of freshEnriched) {
+    if (!item || !item.id) continue;
+    nextPool[String(item.id)] = { enriched_at: nowMs, item };
+    byId.set(item.id, item);
+  }
+
+  return { mergedItems: [...byId.values()], nextPool };
+}
+
+async function searchGithub(query, headers, perPage = 50, page = 1) {
   const params = new URLSearchParams({
     q: query,
     sort: "stars",
     order: "desc",
     per_page: String(perPage),
+    page: String(page),
   });
   const res = await fetch(`https://api.github.com/search/repositories?${params}`, {
     headers,
     signal: AbortSignal.timeout(15_000),
   });
   if (!res.ok) {
-    throw new Error(`GitHub search ${res.status} for "${query}"`);
+    throw new Error(`GitHub search ${res.status} for "${query}" (page ${page})`);
   }
   const data = await res.json();
   return Array.isArray(data?.items) ? data.items : [];
 }
 
-async function fetchRawText(url, maxBytes = 250_000, timeoutMs = 4_500) {
-  const res = await fetch(url, {
+export async function fetchRawText(url, maxBytes = 250_000, timeoutMs = 4_500, fetchImpl = fetch) {
+  const res = await fetchImpl(url, {
     headers: { "User-Agent": "gitreel-pipeline/1.0" },
     signal: AbortSignal.timeout(timeoutMs),
   });
   if (!res.ok) return null;
-  const text = await res.text();
-  return text.slice(0, maxBytes);
+  if (!res.body || typeof res.body.getReader !== "function") {
+    const text = await res.text();
+    return text.slice(0, maxBytes);
+  }
+
+  const reader = res.body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const remaining = maxBytes - total;
+      if (value.byteLength >= remaining) {
+        chunks.push(value.subarray(0, remaining));
+        total += remaining;
+        await reader.cancel();
+        break;
+      }
+      chunks.push(value);
+      total += value.byteLength;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const c of chunks) {
+    merged.set(c, offset);
+    offset += c.byteLength;
+  }
+  return new TextDecoder("utf-8", { fatal: false }).decode(merged);
 }
 
 async function probeContentLength(url) {
@@ -185,20 +248,32 @@ async function main() {
   } catch {
     cache = {};
   }
+  const poolStatePath = path.join(path.dirname(opts.state), "pool.json");
+  let cachedPool = {};
+  if (!opts.seedOnly) {
+    try {
+      cachedPool = JSON.parse(await fs.readFile(poolStatePath, "utf8"));
+    } catch {
+      cachedPool = {};
+    }
+  }
 
-  const queries = buildQueries(opts.seedOnly);
+  const specs = buildSearchSpecs(opts.seedOnly);
   const rawRepos = [];
-  const perPage = opts.seedOnly ? 45 : 80;
   const spacingMs = token ? 700 : 2500;
 
-  for (const q of queries) {
-    try {
-      const found = await searchGithub(q, headers, perPage);
-      rawRepos.push(...found.filter((r) => !isJunkRepo(r)));
-    } catch (e) {
-      console.warn(`[warn] ${e.message}`);
+  for (const spec of specs) {
+    for (let page = 1; page <= spec.pages; page++) {
+      try {
+        const found = await searchGithub(spec.query, headers, spec.perPage, page);
+        rawRepos.push(...found.filter((r) => !isJunkRepo(r)));
+        if (found.length < spec.perPage) break;
+      } catch (e) {
+        console.warn(`[warn] ${e.message}`);
+        break;
+      }
+      await sleep(spacingMs);
     }
-    await sleep(spacingMs);
   }
 
   const targetCount = opts.seedOnly ? 180 : 3500;
@@ -207,8 +282,29 @@ async function main() {
     `Selected ${preSelected.length} candidates (gems=${preSelected.filter((x) => x.tier === "gem").length}, rising=${preSelected.filter((x) => x.tier === "rising").length}, classic=${preSelected.filter((x) => x.tier === "classic").length})`,
   );
 
-  const enriched = await runPool(preSelected, 20, (r) => enrichRepo(r, true));
-  const reselected = selectTieredPool(enriched, { targetCount });
+  // Reuse fresh (<7d) enriched entries whose pushed_at did not advance, enriching only new/updated repos
+  const nowMs = Date.now();
+  const toEnrich = [];
+  const reusedFresh = [];
+  for (const cand of preSelected) {
+    const cached = cachedPool[String(cand.id)];
+    if (
+      !opts.seedOnly &&
+      cached?.item &&
+      nowMs - cached.enriched_at <= ROLLING_POOL_TTL_MS &&
+      cached.item.pushed_at === cand.pushed_at
+    ) {
+      reusedFresh.push({ ...cached.item, stars: cand.stargazers_count ?? cached.item.stars, forks: cand.forks_count ?? cached.item.forks });
+    } else {
+      toEnrich.push(cand);
+    }
+  }
+
+  const freshlyEnriched = await runPool(toEnrich, 20, (r) => enrichRepo(r, true));
+  const { mergedItems, nextPool } = opts.seedOnly
+    ? { mergedItems: freshlyEnriched, nextPool: cachedPool }
+    : mergeRollingPool([...reusedFresh, ...freshlyEnriched], cachedPool, nowMs);
+  const reselected = selectTieredPool(mergedItems, { targetCount });
 
   const llmClient = createOpenAiLlmTranslator({
     baseUrl: process.env.LLM_BASE_URL,
@@ -234,13 +330,20 @@ async function main() {
 
   await fs.mkdir(path.dirname(opts.state), { recursive: true });
   await fs.writeFile(opts.state, JSON.stringify(updatedCache), "utf8");
+  if (!opts.seedOnly) {
+    await fs.writeFile(poolStatePath, JSON.stringify(nextPool), "utf8");
+  }
 
   console.log(
     `Published revision ${manifest.revision}: total=${manifest.total_repos}, shards=${Object.keys(manifest.shards).length}`,
   );
 }
 
-main().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+const isEntrypoint =
+  process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+if (isEntrypoint) {
+  main().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}

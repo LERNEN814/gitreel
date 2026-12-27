@@ -1,7 +1,10 @@
 package dev.gitreel.app.data.remote
 
 import dev.gitreel.app.data.model.ByokConfig
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -11,11 +14,16 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import java.io.IOException
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 interface MarkdownBlockTranslator {
   suspend fun translateBlocks(blocks: List<String>, config: ByokConfig): Result<List<String>>
@@ -104,10 +112,12 @@ class ByokTranslatorClient(
     if (blocks.isEmpty()) return@withContext Result.success(emptyList())
 
     runCatching {
-      val endpoint = "${config.baseUrl.trimEnd('/')}/chat/completions"
+      val trimmedBase = config.baseUrl.trimEnd('/')
+      val endpoint = if (trimmedBase.endsWith("/chat/completions")) trimmedBase else "$trimmedBase/chat/completions"
       val out = MutableList(blocks.size) { blocks[it] }
       val chunkSize = 12
       for (start in blocks.indices step chunkSize) {
+        coroutineContext.ensureActive()
         val end = minOf(start + chunkSize, blocks.size)
         val slice = blocks.subList(start, end)
         val payloadJson = JsonArray(slice.map { JsonPrimitive(it) }).toString()
@@ -131,7 +141,7 @@ class ByokTranslatorClient(
           .post(body)
           .build()
 
-        httpClient.newCall(req).execute().use { res ->
+        executeCancellable(req).use { res ->
           if (!res.isSuccessful) throw IOException("翻译接口返回 HTTP ${res.code}")
           val text = res.body?.string().orEmpty()
           val root = json.parseToJsonElement(text).jsonObject
@@ -153,6 +163,27 @@ class ByokTranslatorClient(
         }
       }
       out
+    }.onFailure { err ->
+      if (err is CancellationException) throw err
     }
   }
+
+  private suspend fun executeCancellable(req: Request): Response =
+    suspendCancellableCoroutine { cont ->
+      val call = httpClient.newCall(req)
+      cont.invokeOnCancellation { call.cancel() }
+      call.enqueue(object : Callback {
+        override fun onFailure(call: Call, e: IOException) {
+          if (cont.isActive) cont.resumeWithException(e)
+        }
+
+        override fun onResponse(call: Call, response: Response) {
+          if (cont.isActive) {
+            cont.resume(response)
+          } else {
+            response.close()
+          }
+        }
+      })
+    }
 }

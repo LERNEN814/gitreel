@@ -54,4 +54,26 @@ class MediaPipelinePolicyTest {
     )
     assertTrue(withWorker.proxyFallbackUrl!!.startsWith("https://acc.workers.dev/media?u="))
   }
+
+  @Test
+  fun resolveVideoUrl_usesWorkerProxyWhenConfigured() {
+    val raw = "https://user-attachments.githubusercontent.com/assets/demo.mp4"
+    assertEquals(raw, resolveVideoUrl(raw, null))
+    assertEquals(raw, resolveVideoUrl(raw, ""))
+    val proxied = resolveVideoUrl(raw, "https://acc.workers.dev/")
+    assertTrue(proxied.startsWith("https://acc.workers.dev/media?u="))
+  }
+
+  @Test
+  fun videoSessionCoordinator_pauseIfUrl_onlyPausesMatchingActiveUrl() {
+    val coord = VideoSessionCoordinator()
+    coord.onBound("https://example.com/a.mp4", playWhenReady = true)
+    coord.onBound("https://example.com/b.mp4", playWhenReady = true)
+    // Stale dispose from card A must NOT pause newly active card B
+    assertFalse(coord.shouldPauseFor("https://example.com/a.mp4"))
+    assertTrue(coord.isPlaying)
+    // Dispose from active card B pauses cleanly
+    assertTrue(coord.shouldPauseFor("https://example.com/b.mp4"))
+    assertFalse(coord.isPlaying)
+  }
 }

@@ -6,7 +6,9 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import dev.gitreel.app.data.model.ByokConfig
 import dev.gitreel.app.data.model.ParticleMode
@@ -20,8 +22,12 @@ private val Context.gitReelDataStore: DataStore<Preferences> by preferencesDataS
 
 class PreferencesStore(
   private val dataStore: DataStore<Preferences>,
+  private val secretStore: KeystoreTokenStore? = null,
 ) {
-  constructor(context: Context) : this(context.applicationContext.gitReelDataStore)
+  constructor(context: Context, secretStore: KeystoreTokenStore? = null) : this(
+    dataStore = context.applicationContext.gitReelDataStore,
+    secretStore = secretStore,
+  )
 
   private object Keys {
     val THEME = stringPreferencesKey("theme_mode")
@@ -32,13 +38,17 @@ class PreferencesStore(
     val SHARD_BASE_URL = stringPreferencesKey("shard_base_url")
     val GITHUB_CLIENT_ID = stringPreferencesKey("github_client_id")
     val BYOK_BASE_URL = stringPreferencesKey("byok_base_url")
-    val BYOK_API_KEY = stringPreferencesKey("byok_api_key")
+    val BYOK_API_KEY_LEGACY = stringPreferencesKey("byok_api_key")
     val BYOK_MODEL = stringPreferencesKey("byok_model")
+    val BYOK_UPDATED_AT = longPreferencesKey("byok_updated_at")
+    val FOLLOWED_OWNERS = stringSetPreferencesKey("followed_owners")
     val ONBOARDING_DONE = booleanPreferencesKey("onboarding_done")
     val PREFER_CHINESE = booleanPreferencesKey("prefer_chinese")
   }
 
   val preferences: Flow<UserPreferences> = dataStore.data.map { p ->
+    // Prefer Keystore-encrypted BYOK key; fall back to legacy plaintext only for migration read
+    val apiKey = secretStore?.readByokApiKey() ?: p[Keys.BYOK_API_KEY_LEGACY].orEmpty()
     UserPreferences(
       themeMode = runCatching { ThemeMode.valueOf(p[Keys.THEME] ?: ThemeMode.DARK.name) }.getOrDefault(ThemeMode.DARK),
       particleMode = runCatching { ParticleMode.valueOf(p[Keys.PARTICLE] ?: ParticleMode.SUBTLE.name) }.getOrDefault(ParticleMode.SUBTLE),
@@ -49,7 +59,7 @@ class PreferencesStore(
       githubClientId = p[Keys.GITHUB_CLIENT_ID] ?: "",
       byokConfig = ByokConfig(
         baseUrl = p[Keys.BYOK_BASE_URL] ?: "",
-        apiKey = p[Keys.BYOK_API_KEY] ?: "",
+        apiKey = apiKey,
         model = p[Keys.BYOK_MODEL] ?: "gpt-4o-mini",
       ),
       onboardingCompleted = p[Keys.ONBOARDING_DONE] ?: false,
@@ -87,11 +97,23 @@ class PreferencesStore(
   }
 
   suspend fun setByokConfig(config: ByokConfig) {
+    secretStore?.saveByokApiKey(config.apiKey.trim())
     dataStore.edit {
       it[Keys.BYOK_BASE_URL] = config.baseUrl.trim().trimEnd('/')
-      it[Keys.BYOK_API_KEY] = config.apiKey.trim()
+      it.remove(Keys.BYOK_API_KEY_LEGACY)
+      if (secretStore == null) {
+        it[Keys.BYOK_API_KEY_LEGACY] = config.apiKey.trim()
+      }
       it[Keys.BYOK_MODEL] = config.model.trim().ifBlank { "gpt-4o-mini" }
+      it[Keys.BYOK_UPDATED_AT] = System.currentTimeMillis()
     }
+  }
+
+  suspend fun readFollowedOwners(): Set<String> =
+    dataStore.data.first()[Keys.FOLLOWED_OWNERS]?.map { it.lowercase() }?.toSet() ?: emptySet()
+
+  suspend fun saveFollowedOwners(owners: Set<String>) {
+    dataStore.edit { it[Keys.FOLLOWED_OWNERS] = owners.map { o -> o.lowercase() }.toSet() }
   }
 
   suspend fun setOnboardingCompleted(done: Boolean) {

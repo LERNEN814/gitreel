@@ -84,7 +84,6 @@ fun HomeFeedScreen(
   onOpenAuthor: (String) -> Unit,
   onOpenAddRadar: () -> Unit,
   detailSheetContent: @Composable (RepoCard, () -> Unit) -> Unit,
-  loginSheetContent: @Composable ((Boolean) -> Unit) -> Unit,
 ) {
   val state by viewModel.uiState.collectAsState()
   val colors = LocalGitReelColors.current
@@ -190,6 +189,7 @@ fun HomeFeedScreen(
             onAuthorClick = { onOpenAuthor(repo.owner) },
             onFollowClick = { viewModel.onFollowTap(repo.owner) },
             onStarClick = { viewModel.onStarTap(repo) },
+            onDoubleTapStar = { viewModel.onStarTap(repo, forceStar = true) },
             onForkClick = { viewModel.onForkTap(repo) },
             onWatchLaterClick = { viewModel.onWatchLaterTap(repo) },
             onShareClick = {
@@ -291,11 +291,6 @@ fun HomeFeedScreen(
   // Detail BottomSheet
   state.detailRepo?.let { repo ->
     detailSheetContent(repo) { viewModel.dismissDetail() }
-  }
-
-  // GitHub Login Sheet (triggered by logged-out Star / Fork / Follow)
-  if (state.showLoginSheet) {
-    loginSheetContent { success -> viewModel.dismissLoginSheet(success) }
   }
 }
 

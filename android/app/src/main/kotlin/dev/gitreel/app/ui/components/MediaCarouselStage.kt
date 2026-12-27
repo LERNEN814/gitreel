@@ -50,6 +50,7 @@ import dev.gitreel.app.data.model.MediaType
 import dev.gitreel.app.data.model.RepoCard
 import dev.gitreel.app.media.SharedVideoPlayer
 import dev.gitreel.app.media.resolveMediaPlan
+import dev.gitreel.app.media.resolveVideoUrl
 import dev.gitreel.app.ui.theme.GitReelTypography
 import dev.gitreel.app.ui.theme.LocalGitReelColors
 
@@ -190,13 +191,13 @@ private fun MediaSlideContent(
   accent: Color,
 ) {
   if (item.type == MediaType.VIDEO) {
-    val videoUrl = remember(item.url, workerBaseUrl) { item.url }
+    val videoUrl = remember(item.url, workerBaseUrl) { resolveVideoUrl(item.url, workerBaseUrl) }
     if (isActiveSlide) {
       LaunchedEffect(videoUrl, isActiveSlide) {
         videoPlayer.bind(videoUrl, playWhenReady = true)
       }
       DisposableEffect(videoUrl) {
-        onDispose { videoPlayer.pause() }
+        onDispose { videoPlayer.pauseIfUrl(videoUrl) }
       }
       AndroidView(
         factory = { ctx ->
@@ -207,6 +208,9 @@ private fun MediaSlideContent(
         },
         update = { view ->
           if (view.player == null) view.player = videoPlayer.acquire()
+        },
+        onRelease = { view ->
+          view.player = null
         },
         modifier = Modifier.fillMaxSize(),
       )

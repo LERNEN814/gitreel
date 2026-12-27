@@ -7,16 +7,29 @@ import dev.gitreel.app.data.model.MediaType
 import dev.gitreel.app.data.model.RepoCard
 import dev.gitreel.app.data.model.RepoTier
 import dev.gitreel.app.data.model.packRgb
+import dev.gitreel.app.data.remote.ByokTranslatorClient
 import dev.gitreel.app.data.remote.MarkdownBlockTranslator
+import dev.gitreel.app.ui.components.MdBlock
+import dev.gitreel.app.ui.components.MdSpan
+import dev.gitreel.app.ui.components.parseCommonMarkDocument
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import org.junit.After
+import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -177,5 +190,65 @@ class RepoDetailViewModelTest {
       vm.uiState.value.displayedMarkdown.contains("STALE ALPHA"),
     )
     assertTrue(vm.uiState.value.displayedMarkdown.contains("Beta description"))
+  }
+
+  @Test
+  fun byokTranslatorClient_cancelsInflightHttpCallPromptlyOnCoroutineCancellation() = runBlocking {
+    val server = MockWebServer()
+    server.dispatcher = object : Dispatcher() {
+      override fun dispatch(request: RecordedRequest): MockResponse {
+        return MockResponse()
+          .setHeadersDelay(5, TimeUnit.SECONDS)
+          .setBody("""{"choices":[{"message":{"content":"{\"blocks\":[\"译文\"]}"}}]}""")
+      }
+    }
+    server.start()
+    try {
+      val client = ByokTranslatorClient(
+        OkHttpClient.Builder()
+          .readTimeout(10, TimeUnit.SECONDS)
+          .build(),
+      )
+      val cfg = ByokConfig(
+        baseUrl = server.url("/v1").toString().trimEnd('/'),
+        apiKey = "sk-test",
+        model = "gpt-4o-mini",
+      )
+      val start = System.currentTimeMillis()
+      val job = launch(Dispatchers.IO) {
+        client.translateBlocks(listOf("Slow English block"), cfg)
+      }
+      delay(100)
+      job.cancel()
+      job.join()
+      val elapsed = System.currentTimeMillis() - start
+      assertTrue("Cancelling BYOK HTTP call took ${elapsed}ms (expected < 1500ms)", elapsed < 1500L)
+    } finally {
+      server.shutdown()
+    }
+  }
+
+  @Test
+  fun parseCommonMarkDocument_extractsLinksBoldItalicBlockquotesImagesAndTruncationFlag() {
+    val longTail = (1..125).joinToString("\n\n") { "Paragraph number $it for truncation check." }
+    val md = """
+      # Title
+
+      Read [Docs](https://example.com/docs) with **bold**, *italic*, and `inline()`.
+
+      > Important blockquote note.
+
+      ![Architecture](assets/arch.png)
+    """.trimIndent() + "\n\n" + longTail
+
+    val doc = parseCommonMarkDocument(md, repoFullName = "acme/demo", defaultBranch = "main")
+    assertTrue("Expected truncated=true for >120 blocks", doc.truncated)
+    val para = doc.blocks.filterIsInstance<MdBlock.ParagraphBlock>().first()
+    assertTrue("Expected clickable link span", para.spans.any { it is MdSpan.Link && it.url == "https://example.com/docs" })
+    assertTrue("Expected bold span", para.spans.any { it is MdSpan.Bold && it.text == "bold" })
+    assertTrue("Expected italic span", para.spans.any { it is MdSpan.Italic && it.text == "italic" })
+    assertTrue("Expected blockquote block", doc.blocks.any { it is MdBlock.BlockQuoteBlock })
+    val img = doc.blocks.filterIsInstance<MdBlock.ImageBlock>().firstOrNull()
+    assertEquals("https://raw.githubusercontent.com/acme/demo/main/assets/arch.png", img?.url)
   }
 }

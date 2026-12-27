@@ -31,6 +31,7 @@ class WorkerRoutingInterceptor(
 
       return when {
         host == "api.github.com" -> "$base/gh${parsed.encodedPath}$query"
+        host == "raw.githubusercontent.com" -> mediaProxyUrl(originalUrl, base) ?: originalUrl
         host == "github.com" && parsed.encodedPath == "/login/device/code" ->
           "$base/oauth/device/code$query"
         host == "github.com" && parsed.encodedPath == "/login/oauth/access_token" ->

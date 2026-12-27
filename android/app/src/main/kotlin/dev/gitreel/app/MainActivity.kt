@@ -98,7 +98,6 @@ private fun GitReelRoot(
   var route by remember { mutableStateOf<AppRoute>(AppRoute.Home) }
   var seeded by remember { mutableStateOf(false) }
   var globalDetailRepo by remember { mutableStateOf<RepoCard?>(null) }
-  var globalShowLogin by remember { mutableStateOf(false) }
 
   LaunchedEffect(Unit) {
     container.ensureSeeded()
@@ -122,7 +121,29 @@ private fun GitReelRoot(
           workerBaseUrl = container.preferencesState.value.customWorkerUrl.ifBlank { null },
         )
       },
+      readFollowedOwners = { container.preferencesStore.readFollowedOwners() },
+      writeFollowedOwners = { owners -> container.preferencesStore.saveFollowedOwners(owners) },
+      fetchRemoteFollowing = {
+        runCatching { container.apiClient.fetchFollowing().map { it.login.lowercase() }.toSet() }.getOrNull()
+      },
+      fetchRemoteStarredIds = {
+        runCatching { container.apiClient.fetchStarredRepos().map { it.id }.toSet() }.getOrNull()
+      },
     )
+  }
+
+  val rootLifecycle = LocalLifecycleOwner.current
+  DisposableEffect(rootLifecycle, homeVm) {
+    val obs = LifecycleEventObserver { _, event ->
+      if (event == Lifecycle.Event.ON_STOP) {
+        homeVm.onHostStopped()
+      }
+    }
+    rootLifecycle.lifecycle.addObserver(obs)
+    onDispose {
+      rootLifecycle.lifecycle.removeObserver(obs)
+      homeVm.onHostStopped()
+    }
   }
 
   val detailVm = remember {
@@ -184,6 +205,7 @@ private fun GitReelRoot(
           RepoDetailSheet(
             repo = repo,
             viewModel = detailVm,
+            imageLoader = container.imageLoader,
             isStarred = repo.id in homeState.starredIds,
             isSavedLater = repo.id in homeState.watchLaterIds,
             preferChinese = prefs.preferChinese,
@@ -194,14 +216,6 @@ private fun GitReelRoot(
               scope.launch { container.feedRepository.recordSignal(repo, FeedbackSignal.COPY_INSTALL) }
             },
             onDismiss = onDismiss,
-          )
-        },
-        loginSheetContent = { onFinished ->
-          LoginSheet(
-            authRepository = container.authRepository,
-            savedClientId = prefs.githubClientId,
-            onSaveClientId = { cid -> scope.launch { container.preferencesStore.setGithubClientId(cid) } },
-            onFinished = onFinished,
           )
         },
       )
@@ -231,6 +245,7 @@ private fun GitReelRoot(
         isMeteredNetwork = container.mediaPreloader.isMeteredNetwork(),
         onFollowToggle = { homeVm.onFollowTap(r.login) },
         onStarTap = { homeVm.onStarTap(it) },
+        onDoubleTapStar = { homeVm.onStarTap(it, forceStar = true) },
         onForkTap = { homeVm.onForkTap(it) },
         onWatchLaterTap = { homeVm.onWatchLaterTap(it) },
         onOpenDetail = { globalDetailRepo = it },
@@ -245,7 +260,7 @@ private fun GitReelRoot(
         authState = authState,
         imageLoader = container.imageLoader,
         initialSection = r.initialSection,
-        onOpenLogin = { globalShowLogin = true },
+        onOpenLogin = { homeVm.requestLoginSheet() },
         onOpenRepoDetail = { repo -> globalDetailRepo = repo },
         onOpenAuthor = { login -> route = AppRoute.Author(login) },
         onOpenRadarChannel = { radarId ->
@@ -261,6 +276,7 @@ private fun GitReelRoot(
     RepoDetailSheet(
       repo = repo,
       viewModel = detailVm,
+      imageLoader = container.imageLoader,
       isStarred = repo.id in homeState.starredIds,
       isSavedLater = repo.id in homeState.watchLaterIds,
       preferChinese = prefs.preferChinese,
@@ -274,15 +290,13 @@ private fun GitReelRoot(
     )
   }
 
-  if (globalShowLogin) {
+  // Single root LoginSheet host so signed-out Star/Fork/Follow works on Home, Author, Search, and Me routes
+  if (homeState.showLoginSheet) {
     LoginSheet(
       authRepository = container.authRepository,
       savedClientId = prefs.githubClientId,
       onSaveClientId = { cid -> scope.launch { container.preferencesStore.setGithubClientId(cid) } },
-      onFinished = { ok ->
-        globalShowLogin = false
-        homeVm.dismissLoginSheet(ok)
-      },
+      onFinished = { ok -> homeVm.dismissLoginSheet(ok) },
     )
   }
 }

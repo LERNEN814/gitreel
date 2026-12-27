@@ -22,6 +22,37 @@ const SHARD_CHANNELS = [
   "cpp",
 ];
 
+const PRIVATE_IPV4_RE = /^(127\.|10\.|0\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/;
+const TRAVERSAL_RE = /(^|\/)\.\.(\/|$)|\\|%(2e|2f|5c)/i;
+
+function isSafeMediaUrl(url) {
+  if (typeof url !== "string" || !url.trim() || url.length > 2048) return false;
+  const trimmed = url.trim();
+  if (trimmed.startsWith("@")) {
+    const rel = trimmed.slice(1);
+    return Boolean(rel) && !rel.startsWith("/") && !TRAVERSAL_RE.test(rel);
+  }
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "https:" || parsed.username || parsed.password) return false;
+  if (parsed.port && parsed.port !== "443") return false;
+  const host = parsed.hostname.toLowerCase();
+  if (
+    !host ||
+    host === "localhost" ||
+    host.endsWith(".local") ||
+    host.includes(":") ||
+    PRIVATE_IPV4_RE.test(host)
+  ) {
+    return false;
+  }
+  return true;
+}
+
 function compactMediaUrl(url, fullName, branch) {
   const prefix = `https://raw.githubusercontent.com/${fullName}/${branch || "main"}/`;
   if (typeof url === "string" && url.startsWith(prefix)) {
@@ -42,9 +73,13 @@ export function validateAndCompactItem(raw) {
 
   const branch = raw.default_branch || "main";
   const media = (Array.isArray(raw.media) ? raw.media : []).slice(0, 5).map((m) => {
+    const urlStr = compactMediaUrl(m.url, raw.full_name, branch);
+    if (!isSafeMediaUrl(urlStr)) {
+      throw new Error(`Unsafe media url for ${raw.full_name}: ${m.url}`);
+    }
     const compacted = {
       type: m.type,
-      url: compactMediaUrl(m.url, raw.full_name, branch),
+      url: urlStr,
       kind: m.kind,
       heavy: Boolean(m.heavy),
     };

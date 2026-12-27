@@ -1,6 +1,7 @@
 package dev.gitreel.app.data.repo
 
 import dev.gitreel.app.data.local.KeystoreTokenStore
+import dev.gitreel.app.data.model.RepoCard
 import dev.gitreel.app.data.remote.DeviceAuthClient
 import dev.gitreel.app.data.remote.DeviceCodeSession
 import dev.gitreel.app.data.remote.GitHubApiClient
@@ -17,8 +18,19 @@ sealed interface AuthState {
 }
 
 sealed interface PendingGitHubAction {
-  data class Star(val fullName: String, val star: Boolean = true) : PendingGitHubAction
-  data class Fork(val fullName: String) : PendingGitHubAction
+  data class Star(
+    val fullName: String,
+    val star: Boolean = true,
+    val repoId: Long = 0L,
+    val repo: RepoCard? = null,
+  ) : PendingGitHubAction
+
+  data class Fork(
+    val fullName: String,
+    val repoId: Long = 0L,
+    val repo: RepoCard? = null,
+  ) : PendingGitHubAction
+
   data class Follow(val login: String, val follow: Boolean = true) : PendingGitHubAction
 }
 
@@ -129,16 +141,19 @@ class AuthRepository(
     pendingAction = null
   }
 
-  suspend fun consumeAndExecutePending(): Boolean {
-    if (!isSignedIn) return false
-    val action = pendingAction ?: return false
+  suspend fun consumeAndExecutePendingAction(): PendingGitHubAction? {
+    if (!isSignedIn) return null
+    val action = pendingAction ?: return null
     pendingAction = null
-    return when (action) {
+    val ok = when (action) {
       is PendingGitHubAction.Star -> toggleStar(action.fullName, action.star).isSuccess
       is PendingGitHubAction.Fork -> forkRepo(action.fullName).isSuccess
       is PendingGitHubAction.Follow -> toggleFollow(action.login, action.follow).isSuccess
     }
+    return if (ok) action else null
   }
+
+  suspend fun consumeAndExecutePending(): Boolean = consumeAndExecutePendingAction() != null
 
   suspend fun toggleStar(fullName: String, star: Boolean): Result<Unit> =
     runCatching { api.setStarred(fullName, star) }

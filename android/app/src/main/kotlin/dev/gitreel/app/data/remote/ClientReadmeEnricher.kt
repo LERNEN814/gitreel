@@ -17,9 +17,13 @@ object ClientReadmeEnricher {
     RegexOption.IGNORE_CASE,
   )
   private val mdImgRe = Regex("""!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)""")
+  private val htmlMediaRe = Regex("""<(?:img|video|source)\b[^>]*?\bsrc=["']([^"']+)["'][^>]*>""", RegexOption.IGNORE_CASE)
   private val codeFenceRe = Regex("""```[a-zA-Z0-9_-]*\n([\s\S]*?)```""")
   private val safePkgRe = Regex("""^(npm|pnpm|yarn|bun|pip|uv|brew|cargo|go|docker|git|gradle|winget)\b""", RegexOption.IGNORE_CASE)
-  private val unsafeInstallRe = Regex("""(\|\s*(sudo\s+)?(ba|z|fi)?sh\b|^\s*sudo\b|<[^>\s]+>|YOUR_)""", RegexOption.IGNORE_CASE)
+  private val unsafeInstallRe = Regex(
+    """(\|\s*(sudo\s+)?((ba|z|fi)?sh|python\d*|perl|ruby|node)\b|^\s*sudo\b|\b(curl|wget)\b[^|]*\|\s*|--privileged|\s-v\s+/:/|\brm\s+-rf\b|<[^>\s]+>|YOUR_)""",
+    RegexOption.IGNORE_CASE,
+  )
 
   private val langRgbMap = mapOf(
     "rust" to packRgb(222, 114, 71),
@@ -63,7 +67,7 @@ object ClientReadmeEnricher {
       fullName = dto.fullName,
       owner = dto.owner.login.ifBlank { dto.fullName.substringBefore('/') },
       name = dto.name.ifBlank { dto.fullName.substringAfter('/') },
-      avatarUrl = dto.owner.avatarUrl.takeIf { it.startsWith("https://") }
+      avatarUrl = ShardParser.validatePublicHttpsUrl(dto.owner.avatarUrl)
         ?: "https://github.com/${dto.owner.login}.png?size=96",
       stars = dto.stargazersCount.coerceAtLeast(0),
       forks = dto.forksCount.coerceAtLeast(0),
@@ -82,7 +86,7 @@ object ClientReadmeEnricher {
       installCmd = installCmd,
       media = media,
       accentRgb = langRgbMap[dto.language?.lowercase()] ?: packRgb(59, 130, 246),
-      homepage = dto.homepage?.takeIf { it.startsWith("https://") },
+      homepage = dto.homepage?.let { ShardParser.validatePublicHttpsUrl(it) },
       defaultBranch = branch,
       channels = channels,
       sourceLabel = sourceLabel,
@@ -93,24 +97,36 @@ object ClientReadmeEnricher {
     val noCode = md.replace(codeFenceRe, "\n")
     val found = mutableListOf<MediaItem>()
     val seen = mutableSetOf<String>()
-    for (match in mdImgRe.findAll(noCode)) {
-      val alt = match.groupValues[1]
-      val raw = match.groupValues[2].trim()
-      val normalized = if (raw.startsWith("https://")) raw
-      else if (!raw.startsWith("http:") && !raw.startsWith("data:") && !raw.startsWith("/")) {
+
+    fun tryAdd(rawUrl: String, alt: String) {
+      if (found.size >= 4) return
+      val raw = rawUrl.trim()
+      val normalized = if (raw.startsWith("https://")) {
+        ShardParser.expandAndValidateMediaUrl(raw, fullName, branch)
+      } else if (!raw.startsWith("http:") && !raw.startsWith("data:") && !raw.startsWith("javascript:") && !raw.startsWith("/")) {
         ShardParser.expandAndValidateMediaUrl("@${raw.removePrefix("./")}", fullName, branch)
       } else null
-      if (normalized == null || !seen.add(normalized) || badMediaRe.containsMatchIn(normalized)) continue
-      val lower = normalized.lowercase()
+      if (normalized == null || !seen.add(normalized) || badMediaRe.containsMatchIn(normalized)) return
+      val lower = normalized.substringBefore('?').substringBefore('#').lowercase()
       val type = when {
         lower.endsWith(".mp4") || lower.endsWith(".webm") -> MediaType.VIDEO
         lower.endsWith(".gif") -> MediaType.GIF
         lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".webp") -> MediaType.IMG
-        else -> continue
+        else -> return
       }
       val kind = if ("demo" in alt.lowercase() || "demo" in lower) MediaKind.DEMO else MediaKind.SHOT
       found.add(MediaItem(type = type, url = normalized, kind = kind))
+    }
+
+    for (match in mdImgRe.findAll(noCode)) {
+      tryAdd(match.groupValues[2], match.groupValues[1])
       if (found.size >= 4) break
+    }
+    if (found.size < 4) {
+      for (match in htmlMediaRe.findAll(noCode)) {
+        tryAdd(match.groupValues[1], "")
+        if (found.size >= 4) break
+      }
     }
     if (found.isEmpty()) {
       found.add(

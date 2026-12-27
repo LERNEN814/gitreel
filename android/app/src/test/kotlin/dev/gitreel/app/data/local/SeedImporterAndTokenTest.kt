@@ -138,4 +138,49 @@ class SeedImporterAndTokenTest {
     assertNull(store.readToken())
     assertNull(store.readAuthMethod())
   }
+
+  @Test
+  fun tokenStore_encryptsByokApiKey_separatelyFromGithubToken() {
+    val backing = mutableMapOf<String, String>()
+    val xorCipher = object : TokenCipher {
+      override fun encrypt(plain: ByteArray): ByteArray = plain.map { (it.toInt() xor 0x3C).toByte() }.toByteArray()
+      override fun decrypt(cipher: ByteArray): ByteArray = cipher.map { (it.toInt() xor 0x3C).toByte() }.toByteArray()
+    }
+    val store = KeystoreTokenStore(
+      readRaw = { key -> backing[key] },
+      writeRaw = { key, value -> if (value == null) backing.remove(key) else backing[key] = value },
+      cipher = xorCipher,
+    )
+
+    store.saveByokApiKey("sk-byok-secret-999")
+    assertTrue("BYOK key must not be stored in plaintext", backing.values.none { it.contains("sk-byok-secret-999") })
+    assertEquals("sk-byok-secret-999", store.readByokApiKey())
+
+    // Clearing GitHub auth must not wipe user's BYOK key
+    store.saveToken("gho_abc", "pat")
+    store.clear()
+    assertNull(store.readToken())
+    assertEquals("sk-byok-secret-999", store.readByokApiKey())
+
+    store.saveByokApiKey("")
+    assertNull(store.readByokApiKey())
+  }
+
+  @Test
+  fun shardParser_allowsScopedCdnAtInPath_andRejectsPrivateIpsAndUserinfo() {
+    assertEquals(
+      "https://cdn.jsdelivr.net/npm/@org/pkg/demo.png",
+      ShardParser.expandAndValidateMediaUrl("https://cdn.jsdelivr.net/npm/@org/pkg/demo.png", "acme/demo", "main"),
+    )
+    for (bad in listOf(
+      "https://10.0.0.5/a.png",
+      "https://172.16.0.1/a.png",
+      "https://192.168.1.9/a.png",
+      "https://[::1]/a.png",
+      "https://example.com:8443/a.png",
+      "https://user:pass@example.com/a.png",
+    )) {
+      assertNull("Expected null for unsafe url $bad", ShardParser.expandAndValidateMediaUrl(bad, "acme/demo", "main"))
+    }
+  }
 }

@@ -70,6 +70,7 @@ class KeystoreTokenStore(
     private const val KEY_METHOD = "auth_method"
     private const val KEY_LOGIN = "user_login"
     private const val KEY_AVATAR = "user_avatar"
+    private const val KEY_BYOK_API = "enc_byok_api_key"
 
     fun create(context: Context): KeystoreTokenStore {
       val prefs = context.applicationContext.getSharedPreferences("gitreel_auth_secure", Context.MODE_PRIVATE)
@@ -111,5 +112,23 @@ class KeystoreTokenStore(
     writeRaw(KEY_METHOD, null)
     writeRaw(KEY_LOGIN, null)
     writeRaw(KEY_AVATAR, null)
+  }
+
+  fun saveByokApiKey(apiKey: String) {
+    val clean = apiKey.trim()
+    if (clean.isEmpty()) {
+      writeRaw(KEY_BYOK_API, null)
+      return
+    }
+    val encrypted = cipher.encrypt(clean.toByteArray(Charsets.UTF_8))
+    writeRaw(KEY_BYOK_API, Base64.getEncoder().encodeToString(encrypted))
+  }
+
+  fun readByokApiKey(): String? {
+    val encoded = readRaw(KEY_BYOK_API) ?: return null
+    return runCatching {
+      val bytes = Base64.getDecoder().decode(encoded)
+      String(cipher.decrypt(bytes), Charsets.UTF_8)
+    }.getOrNull()
   }
 }

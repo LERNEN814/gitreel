@@ -3,9 +3,16 @@ package dev.gitreel.app.data.model
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.time.Instant
 
 class InvalidShardException(message: String, cause: Throwable? = null) : IllegalArgumentException(message, cause)
+
+data class ParsedShard(
+  val revision: Long,
+  val generatedAtEpochMs: Long,
+  val repos: List<RepoCard>,
+)
 
 @Serializable
 private data class WireManifest(
@@ -82,6 +89,7 @@ object ShardParser {
 
   private val fullNameRe = Regex("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
   private val traversalRe = Regex("""(^|/)\.\.(/|$)|\\|%(2e|2f|5c)""", RegexOption.IGNORE_CASE)
+  private val privateIpv4Re = Regex("""^(127\.|10\.|0\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)""")
 
   fun parseManifest(raw: String): FeedManifest {
     val wire = try {
@@ -112,7 +120,9 @@ object ShardParser {
     )
   }
 
-  fun parseShard(raw: String): List<RepoCard> {
+  fun parseShard(raw: String): List<RepoCard> = parseShardWithMeta(raw).repos
+
+  fun parseShardWithMeta(raw: String): ParsedShard {
     val wire = try {
       json.decodeFromString(WireShard.serializer(), raw)
     } catch (e: Exception) {
@@ -125,7 +135,7 @@ object ShardParser {
       throw InvalidShardException("Shard has no items")
     }
     val seenIds = HashSet<Long>(wire.items.size)
-    return wire.items.map { item ->
+    val repos = wire.items.map { item ->
       if (item.id <= 0 || !seenIds.add(item.id)) {
         throw InvalidShardException("Invalid or duplicate repo id=${item.id}")
       }
@@ -173,16 +183,16 @@ object ShardParser {
       } else {
         packRgb(59, 130, 246)
       }
-      val safeHomepage = item.homepage?.takeIf { it.startsWith("https://") && !it.contains(" ") }
+      val safeHomepage = item.homepage?.let { validatePublicHttpsUrl(it) }
       val owner = item.owner.ifBlank { item.fullName.substringBefore('/') }
       val repoName = item.name.ifBlank { item.fullName.substringAfter('/') }
+      val safeAvatar = validatePublicHttpsUrl(item.avatarUrl) ?: "https://github.com/$owner.png?size=96"
       RepoCard(
         id = item.id,
         fullName = item.fullName,
         owner = owner,
         name = repoName,
-        avatarUrl = item.avatarUrl.takeIf { it.startsWith("https://") }
-          ?: "https://github.com/$owner.png?size=96",
+        avatarUrl = safeAvatar,
         stars = item.stars,
         forks = item.forks,
         language = item.language?.takeIf { it.isNotBlank() },
@@ -213,6 +223,31 @@ object ShardParser {
         channels = item.channels.ifEmpty { listOf("recommend") },
       )
     }
+    return ParsedShard(
+      revision = wire.revision,
+      generatedAtEpochMs = parseIsoEpoch(wire.generatedAt) ?: 0L,
+      repos = repos,
+    )
+  }
+
+  fun validatePublicHttpsUrl(raw: String): String? {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty() || trimmed.length > 2048 || trimmed.any { it.isWhitespace() }) return null
+    val parsed = trimmed.toHttpUrlOrNull() ?: return null
+    if (parsed.scheme != "https") return null
+    if (parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) return null
+    if (parsed.port != 443) return null
+    val host = parsed.host.lowercase()
+    if (
+      host.isBlank() ||
+      host == "localhost" ||
+      host.endsWith(".local") ||
+      host.contains(':') ||
+      privateIpv4Re.containsMatchIn(host)
+    ) {
+      return null
+    }
+    return trimmed
   }
 
   fun expandAndValidateMediaUrl(raw: String, fullName: String, branch: String): String? {
@@ -223,14 +258,7 @@ object ShardParser {
       if (rel.isEmpty() || rel.startsWith("/") || traversalRe.containsMatchIn(rel)) return null
       return "https://raw.githubusercontent.com/$fullName/$branch/$rel"
     }
-    if (!trimmed.startsWith("https://")) return null
-    val lower = trimmed.lowercase()
-    if (lower.startsWith("https://localhost") || lower.startsWith("https://127.") ||
-      lower.startsWith("https://169.254.") || lower.contains("@")
-    ) {
-      return null
-    }
-    return trimmed
+    return validatePublicHttpsUrl(trimmed)
   }
 
   fun parseIsoEpoch(iso: String?): Long? {

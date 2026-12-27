@@ -23,6 +23,10 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -162,5 +166,98 @@ class HomeFeedViewModelTest {
 
     assertFalse(vm.uiState.value.cards.any { it.id == first.id })
     assertTrue(first.id in storage.getBlockedRepoIds())
+  }
+
+  @Test
+  fun postLoginPendingStarAndFollow_updatesLocalStatePersistsFollow_andFlushesSeenOnStop() = runTest {
+    val server = MockWebServer()
+    val calls = mutableListOf<String>()
+    server.dispatcher = object : Dispatcher() {
+      override fun dispatch(request: RecordedRequest): MockResponse {
+        val p = request.path.orEmpty()
+        calls.add("${request.method} $p")
+        return when {
+          p == "/user" -> MockResponse().setBody("""{"id":7,"login":"octo","avatar_url":"https://avatars.githubusercontent.com/u/7"}""")
+          p.startsWith("/user/starred/") -> MockResponse().setResponseCode(204)
+          p.startsWith("/user/following/") -> MockResponse().setResponseCode(204)
+          else -> MockResponse().setResponseCode(404)
+        }
+      }
+    }
+    server.start()
+    try {
+      val base = server.url("").toString().trimEnd('/')
+      val prefs = MutableStateFlow(UserPreferences(onboardingCompleted = true))
+      val storage = InMemoryFeedStorage(sampleCards(25))
+      val feedRepo = FeedRepository(storage = storage, preferencesProvider = { prefs.value })
+      val backing = mutableMapOf<String, String>()
+      val tokenStore = KeystoreTokenStore(
+        readRaw = { backing[it] },
+        writeRaw = { k, v -> if (v == null) backing.remove(k) else backing[k] = v },
+        cipher = object : TokenCipher {
+          override fun encrypt(plain: ByteArray) = plain
+          override fun decrypt(cipher: ByteArray) = cipher
+        },
+      )
+      val http = OkHttpClient()
+      val api = GitHubApiClient(http, apiBaseUrl = base, rawBaseUrl = base, tokenProvider = { tokenStore.readToken() })
+      val authRepo = AuthRepository(tokenStore, api, DeviceAuthClient(http, oauthBaseUrl = base))
+      var persistedFollows = setOf<String>()
+      var clockMs = 1_800_000_000_000L
+
+      val vm = HomeFeedViewModel(
+        feedRepository = feedRepo,
+        authRepository = authRepo,
+        preferencesFlow = prefs,
+        markOnboardingCompleted = {},
+        readFollowedOwners = { persistedFollows },
+        writeFollowedOwners = { persistedFollows = it },
+        nowProvider = { clockMs },
+      )
+      advanceUntilIdle()
+
+      suspend fun awaitIoAndMain(predicate: suspend () -> Boolean) {
+        val deadline = System.currentTimeMillis() + 3_000L
+        while (!predicate() && System.currentTimeMillis() < deadline) {
+          advanceUntilIdle()
+          if (!predicate()) Thread.sleep(15)
+        }
+        advanceUntilIdle()
+      }
+
+      // 1. Logged-out Star arms pending action and opens root LoginSheet
+      val target = vm.uiState.value.cards.first()
+      vm.onStarTap(target)
+      advanceUntilIdle()
+      assertTrue(vm.uiState.value.showLoginSheet)
+
+      // 2. Complete PAT login -> dismissLoginSheet(true) executes Star AND syncs Room + starredIds + TasteEngine
+      assertTrue(authRepo.signInWithPat("ghp_ok").isSuccess)
+      vm.dismissLoginSheet(completedLogin = true)
+      awaitIoAndMain { target.id in vm.uiState.value.starredIds && storage.getTasteProfile().ownerWeights.isNotEmpty() }
+      assertFalse(vm.uiState.value.showLoginSheet)
+      assertTrue("Pending Star must update UI starredIds", target.id in vm.uiState.value.starredIds)
+      assertTrue("Pending Star must persist to Room starred bucket", target.id in storage.getSavedIds("starred"))
+      assertTrue("Pending Star must record taste signal", storage.getTasteProfile().ownerWeights.isNotEmpty())
+
+      // 3. Double-tap Star (forceStar=true) must be idempotent and NOT unstar already-starred repo
+      vm.onStarTap(target, forceStar = true)
+      advanceUntilIdle()
+      assertTrue("Double-tap on already starred repo must keep it starred", target.id in vm.uiState.value.starredIds)
+
+      // 4. Follow persists across restarts
+      vm.onFollowTap(target.owner)
+      awaitIoAndMain { target.owner.lowercase() in persistedFollows }
+      assertTrue(target.owner.lowercase() in persistedFollows)
+
+      // 5. Settled card dwell flushes to seen_history when host stops
+      vm.onPageSettled(0)
+      clockMs += 3_000L
+      vm.onHostStopped()
+      advanceUntilIdle()
+      assertTrue("Last viewed card must be marked seen on ON_STOP", target.id in storage.getSeenMap())
+    } finally {
+      server.shutdown()
+    }
   }
 }

@@ -40,17 +40,25 @@ function isMediaUrlAllowed(url) {
 function isShardUrlAllowed(url, env) {
   if (url.protocol !== "https:" || url.username || url.password) return false;
   if (url.port && url.port !== "443") return false;
-  const host = url.hostname.toLowerCase();
-  if (ALLOWED_SHARD_HOSTS.has(host) || host.endsWith(".github.io")) return true;
   if (env?.ALLOWED_SHARD_ORIGIN) {
     try {
       const configured = new URL(env.ALLOWED_SHARD_ORIGIN);
-      return configured.origin === url.origin;
+      const prefix = configured.pathname.endsWith("/")
+        ? configured.pathname
+        : `${configured.pathname}/`;
+      return configured.origin === url.origin && url.pathname.startsWith(prefix);
     } catch {
       return false;
     }
   }
-  return false;
+  const host = url.hostname.toLowerCase();
+  return ALLOWED_SHARD_HOSTS.has(host) || host.endsWith(".github.io");
+}
+
+function isGithubApiUrlAllowed(url) {
+  if (url.protocol !== "https:" || url.username || url.password) return false;
+  if (url.port && url.port !== "443") return false;
+  return url.hostname.toLowerCase() === "api.github.com";
 }
 
 async function fetchAllowlistedWithRedirects(startUrl, isAllowed, fetchImpl, headers, signal) {
@@ -157,11 +165,20 @@ async function proxyMedia(reqUrl, fetchImpl) {
   });
 }
 
+const NULL_BODY_STATUSES = new Set([204, 205, 304]);
+
 async function proxyShards(reqUrl, env, fetchImpl) {
   const rawOrigin = env?.ALLOWED_SHARD_ORIGIN;
-  const rel = reqUrl.pathname.replace(/^\/shards\/?/, "");
-  if (!rawOrigin || !rel || rel.includes("..") || rel.includes("\\")) {
-    return json({ error: "shard_not_configured" }, 404);
+  if (!rawOrigin) return json({ error: "shard_not_configured" }, 404);
+  const rel = reqUrl.pathname.slice("/shards/".length);
+  if (
+    !rel ||
+    rel.startsWith("/") ||
+    rel.includes("..") ||
+    rel.includes("\\") ||
+    /%(2e|2f|5c)/i.test(rel)
+  ) {
+    return json({ error: "bad_shard_path" }, 400);
   }
   let target;
   try {
@@ -170,23 +187,39 @@ async function proxyShards(reqUrl, env, fetchImpl) {
     return json({ error: "bad_shard_url" }, 400);
   }
   if (!isShardUrlAllowed(target, env)) return json({ error: "host_not_allowed" }, 403);
-  const res = await fetchImpl(target.href, {
-    method: "GET",
-    headers: { "User-Agent": "gitreel-worker/1.0", Accept: "application/json" },
-    redirect: "manual",
-  });
-  return new Response(res.body, {
+
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 12_000);
+  if (typeof timer?.unref === "function") timer.unref();
+  let outcome;
+  try {
+    outcome = await fetchAllowlistedWithRedirects(
+      target,
+      (u) => isShardUrlAllowed(u, env),
+      fetchImpl,
+      { "User-Agent": "gitreel-worker/1.0", Accept: "application/json" },
+      ctl.signal,
+    );
+  } catch {
+    clearTimeout(timer);
+    return json({ error: "upstream_unreachable" }, 502);
+  }
+  clearTimeout(timer);
+  if (outcome.error) return outcome.error;
+
+  const { res } = outcome;
+  return new Response(NULL_BODY_STATUSES.has(res.status) ? null : res.body, {
     status: res.status,
     headers: {
       "Content-Type": "application/json; charset=utf-8",
-      "Cache-Control": "public, max-age=120, stale-while-revalidate=300",
+      "Cache-Control": res.ok ? "public, max-age=120, stale-while-revalidate=300" : "no-store",
     },
   });
 }
 
 async function proxyGithubApi(request, reqUrl, fetchImpl) {
   const subPath = reqUrl.pathname.slice("/gh".length);
-  if (!subPath.startsWith("/") || subPath.includes("..") || subPath.includes("\\")) {
+  if (!subPath.startsWith("/") || subPath.includes("..") || subPath.includes("\\") || /%(2e|5c)/i.test(subPath)) {
     return json({ error: "bad_path" }, 400);
   }
   const target = new URL(`https://api.github.com${subPath}${reqUrl.search}`);
@@ -199,19 +232,53 @@ async function proxyGithubApi(request, reqUrl, fetchImpl) {
   const ctype = request.headers.get("content-type");
   if (ctype) forwardHeaders.set("Content-Type", ctype);
 
-  const res = await fetchImpl(target.href, {
-    method: request.method,
-    headers: forwardHeaders,
-    body: request.method === "GET" || request.method === "HEAD" ? undefined : request.body,
-  });
-  const outHeaders = new Headers({
-    "Content-Type": res.headers.get("content-type") || "application/json; charset=utf-8",
-  });
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 15_000);
+  if (typeof timer?.unref === "function") timer.unref();
+  let current = target;
+  let res;
+  try {
+    for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop++) {
+      res = await fetchImpl(current.href, {
+        method: request.method,
+        headers: forwardHeaders,
+        body: request.method === "GET" || request.method === "HEAD" ? undefined : request.body,
+        redirect: "manual",
+        signal: ctl.signal,
+      });
+      if (res.status < 300 || res.status >= 400) break;
+      const loc = res.headers.get("location");
+      if (!loc || hop === MAX_REDIRECT_HOPS) {
+        clearTimeout(timer);
+        return json({ error: "bad_redirect" }, 502);
+      }
+      try {
+        current = new URL(loc, current);
+      } catch {
+        clearTimeout(timer);
+        return json({ error: "bad_redirect" }, 502);
+      }
+      if (!isGithubApiUrlAllowed(current)) {
+        clearTimeout(timer);
+        return json({ error: "redirect_not_allowed" }, 502);
+      }
+    }
+  } catch {
+    clearTimeout(timer);
+    return json({ error: "upstream_unreachable" }, 502);
+  }
+  clearTimeout(timer);
+
+  const isNullBody = NULL_BODY_STATUSES.has(res.status);
+  const outHeaders = new Headers();
+  if (!isNullBody) {
+    outHeaders.set("Content-Type", res.headers.get("content-type") || "application/json; charset=utf-8");
+  }
   for (const h of ["x-ratelimit-remaining", "x-ratelimit-limit", "x-ratelimit-reset", "retry-after", "etag"]) {
     const v = res.headers.get(h);
     if (v) outHeaders.set(h, v);
   }
-  return new Response(res.body, { status: res.status, headers: outHeaders });
+  return new Response(isNullBody ? null : res.body, { status: res.status, headers: outHeaders });
 }
 
 async function proxyOAuth(request, reqUrl, fetchImpl) {

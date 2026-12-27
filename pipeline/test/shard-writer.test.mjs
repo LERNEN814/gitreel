@@ -5,7 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { translateIncrementally, contentHashOf } from "../src/translator.mjs";
-import { writeShards } from "../src/shard-writer.mjs";
+import { writeShards, validateAndCompactItem } from "../src/shard-writer.mjs";
+import { buildSearchSpecs, mergeRollingPool, fetchRawText } from "../src/build-pool.mjs";
 
 test("incremental translator prefers native zh README, then hash cache, then LLM, then EN fallback", async () => {
   const llmCalls = [];
@@ -132,4 +133,81 @@ test("writeShards emits valid schema v1 manifest, compacted @ URLs, sha256, and 
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
+});
+
+test("validateAndCompactItem rejects unsafe media URLs and allows scoped CDN @ paths", () => {
+  const base = {
+    id: 501,
+    full_name: "acme/safe",
+    stars: 200,
+    forks: 12,
+    tier: "gem",
+    created_at: "2026-12-10T00:00:00Z",
+    pushed_at: "2026-12-26T00:00:00Z",
+    hook_en: "Safe tool",
+    summary_en: "Clean tool",
+    default_branch: "main",
+    channels: ["recommend"],
+  };
+
+  for (const badUrl of [
+    "javascript:alert(1)",
+    "http://example.com/a.png",
+    "https://127.0.0.1/secret.png",
+    "https://192.168.1.5/local.png",
+    "https://[::1]/local.png",
+    "https://user:pass@example.com/a.png",
+    "@../secret.png",
+  ]) {
+    assert.throws(
+      () => validateAndCompactItem({ ...base, media: [{ type: "img", url: badUrl, kind: "shot" }] }),
+      /Unsafe media url/i,
+      `Expected throw for ${badUrl}`,
+    );
+  }
+
+  const ok = validateAndCompactItem({
+    ...base,
+    media: [{ type: "img", url: "https://cdn.jsdelivr.net/npm/@org/pkg/demo.png", kind: "shot" }],
+  });
+  assert.equal(ok.media[0].url, "https://cdn.jsdelivr.net/npm/@org/pkg/demo.png");
+});
+
+test("build-pool scales full capacity >= 3500, merges 7-day rolling pool, and stream-caps fetchRawText", async () => {
+  const fullSpecs = buildSearchSpecs(false);
+  const maxCapacity = fullSpecs.reduce((sum, s) => sum + s.perPage * s.pages, 0);
+  assert.ok(maxCapacity >= 3500, `Expected --full search capacity >= 3500, got ${maxCapacity}`);
+
+  const now = Date.parse("2026-12-27T12:00:00Z");
+  const day = 86_400_000;
+  const cachedPool = {
+    "1": { enriched_at: now - 2 * day, item: { id: 1, full_name: "a/recent-cached", stars: 300, pushed_at: "2026-12-24T00:00:00Z" } },
+    "2": { enriched_at: now - 9 * day, item: { id: 2, full_name: "b/expired", stars: 400, pushed_at: "2026-12-10T00:00:00Z" } },
+    "3": { enriched_at: now - 1 * day, item: { id: 3, full_name: "c/updated", stars: 500, pushed_at: "2026-12-25T00:00:00Z" } },
+  };
+  const fresh = [{ id: 3, full_name: "c/updated", stars: 650, pushed_at: "2026-12-27T00:00:00Z" }];
+  const { mergedItems, nextPool } = mergeRollingPool(fresh, cachedPool, now);
+  const byId = new Map(mergedItems.map((x) => [x.id, x]));
+  assert.equal(byId.size, 2);
+  assert.equal(byId.get(1).stars, 300);
+  assert.equal(byId.get(3).stars, 650);
+  assert.equal(byId.has(2), false);
+  assert.equal(Object.keys(nextPool).length, 2);
+
+  // Stream-capped fetchRawText must abort reading before draining an oversized stream
+  let pulledChunks = 0;
+  const bigStream = new ReadableStream({
+    pull(controller) {
+      pulledChunks++;
+      if (pulledChunks > 50) {
+        controller.close();
+        return;
+      }
+      controller.enqueue(new Uint8Array(1024).fill(65));
+    },
+  });
+  const fakeFetch = async () => new Response(bigStream, { status: 200 });
+  const text = await fetchRawText("https://raw.githubusercontent.com/a/b/main/README.md", 2048, 3000, fakeFetch);
+  assert.equal(text.length, 2048);
+  assert.ok(pulledChunks <= 5, `Expected early cancel after ~2-3 chunks, pulled ${pulledChunks}`);
 });

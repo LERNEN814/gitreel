@@ -53,6 +53,9 @@ fun resolveMediaPlan(
   )
 }
 
+fun resolveVideoUrl(rawVideoUrl: String, workerBaseUrl: String?): String =
+  WorkerRoutingInterceptor.mediaProxyUrl(rawVideoUrl, workerBaseUrl) ?: rawVideoUrl
+
 class MediaPreloader(
   private val context: Context,
   val imageLoader: ImageLoader,

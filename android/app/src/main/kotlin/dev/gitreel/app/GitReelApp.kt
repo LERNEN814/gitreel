@@ -42,15 +42,14 @@ class AppContainer(private val app: Application) {
   val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
   val database: GitReelDatabase = GitReelDatabase.build(app)
-  val preferencesStore = PreferencesStore(app)
+  val tokenStore: KeystoreTokenStore = KeystoreTokenStore.create(app)
+  val preferencesStore = PreferencesStore(app, tokenStore)
   val preferencesState: StateFlow<dev.gitreel.app.data.model.UserPreferences> =
     preferencesStore.preferences.stateIn(
       scope = appScope,
       started = SharingStarted.Eagerly,
       initialValue = dev.gitreel.app.data.model.UserPreferences(),
     )
-
-  val tokenStore: KeystoreTokenStore = KeystoreTokenStore.create(app)
 
   val okHttpClient: OkHttpClient = OkHttpClient.Builder()
     .addInterceptor(WorkerRoutingInterceptor { preferencesState.value.customWorkerUrl.ifBlank { null } })

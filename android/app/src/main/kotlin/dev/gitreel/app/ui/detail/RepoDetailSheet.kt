@@ -57,6 +57,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil3.ImageLoader
 import dev.gitreel.app.data.model.RepoCard
 import dev.gitreel.app.ui.components.MarkdownReadmeView
 import dev.gitreel.app.ui.components.formatCount
@@ -69,6 +70,7 @@ import kotlinx.coroutines.delay
 fun RepoDetailSheet(
   repo: RepoCard,
   viewModel: RepoDetailViewModel,
+  imageLoader: ImageLoader? = null,
   isStarred: Boolean,
   isSavedLater: Boolean,
   preferChinese: Boolean,
@@ -289,7 +291,14 @@ fun RepoDetailSheet(
           CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(24.dp))
         }
       } else if (state.displayedMarkdown.isNotBlank()) {
-        MarkdownReadmeView(markdown = state.displayedMarkdown)
+        MarkdownReadmeView(
+          markdown = state.displayedMarkdown,
+          repoFullName = repo.fullName,
+          defaultBranch = repo.defaultBranch,
+          imageLoader = imageLoader,
+          onOpenUrl = { url -> openInBrowser(context, url) },
+          onOpenFullGithub = { openInBrowser(context, "https://github.com/${repo.fullName}") },
+        )
       } else {
         Text("未能加载完整 README，可点击上方按钮直达 GitHub 查看。", style = GitReelTypography.summary, color = colors.textMuted)
       }

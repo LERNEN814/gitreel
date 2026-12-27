@@ -145,3 +145,107 @@ test("allows /health and exact /oauth device endpoints while blocking traversal"
   );
   assert.ok(traversal.status === 400 || traversal.status === 403 || traversal.status === 404);
 });
+
+test("blocks /shards path-prefix escape, strips Authorization on /shards, and does not cache errors", async () => {
+  const seen = [];
+  const env = { ALLOWED_SHARD_ORIGIN: "https://raw.githubusercontent.com/my-org/my-repo/data" };
+  const fakeFetch = async (url, init) => {
+    const h = new Headers(init?.headers || {});
+    seen.push({ url, auth: h.get("authorization") });
+    if (url.endsWith("/missing.json")) {
+      return new Response(JSON.stringify({ error: "not found" }), { status: 404 });
+    }
+    return new Response(JSON.stringify({ schema_version: 1 }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  };
+
+  // Leading-slash escape: /shards//other-org/other-repo/main/x.json must NEVER escape my-org/my-repo/data
+  const escaped = await handleRequest(
+    new Request("https://proxy.example/shards//other-org/other-repo/main/x.json"),
+    env,
+    fakeFetch,
+  );
+  assert.ok(escaped.status === 400 || escaped.status === 403, `Expected 400/403, got ${escaped.status}`);
+  assert.equal(seen.length, 0, "Escaped shard path must not trigger upstream fetch");
+
+  // Encoded traversal %2e%2e (normalized by URL parser to 404) and %2f / %5c must be rejected
+  const encodedEscape = await handleRequest(
+    new Request("https://proxy.example/shards/%2e%2e/other/x.json"),
+    env,
+    fakeFetch,
+  );
+  assert.ok([400, 403, 404].includes(encodedEscape.status), `Unexpected status ${encodedEscape.status}`);
+  const encodedSlash = await handleRequest(
+    new Request("https://proxy.example/shards/foo%2f..%5cbar.json"),
+    env,
+    fakeFetch,
+  );
+  assert.equal(encodedSlash.status, 400);
+  assert.equal(seen.length, 0);
+
+  // Valid shard strips Authorization header
+  const validShard = await handleRequest(
+    new Request("https://proxy.example/shards/shards/recommend.json", {
+      headers: { Authorization: "Bearer super-secret" },
+    }),
+    env,
+    fakeFetch,
+  );
+  assert.equal(validShard.status, 200);
+  assert.equal(seen[0].url, "https://raw.githubusercontent.com/my-org/my-repo/data/shards/recommend.json");
+  assert.equal(seen[0].auth, null);
+  assert.ok((validShard.headers.get("cache-control") || "").includes("max-age=120"));
+
+  // 404 error must NOT be cached publicly
+  const missingShard = await handleRequest(
+    new Request("https://proxy.example/shards/shards/missing.json"),
+    env,
+    fakeFetch,
+  );
+  assert.equal(missingShard.status, 404);
+  assert.equal(missingShard.headers.get("cache-control"), "no-store");
+});
+
+test("/gh handles 204 No Content safely and blocks upstream redirect escape", async () => {
+  const calledHosts = [];
+  const fakeFetch = async (url) => {
+    calledHosts.push(new URL(url).hostname);
+    if (url.includes("/user/starred/")) {
+      // Simulate a runtime where res.body is non-null or status is 204
+      return {
+        status: 204,
+        ok: true,
+        body: new ReadableStream({ start(c) { c.close(); } }),
+        headers: new Headers(),
+      };
+    }
+    return new Response(null, {
+      status: 302,
+      headers: { Location: "https://evil.com/steal-token" },
+    });
+  };
+
+  const starRes = await handleRequest(
+    new Request("https://proxy.example/gh/user/starred/acme/demo", {
+      method: "PUT",
+      headers: { Authorization: "Bearer gho_secret" },
+    }),
+    {},
+    fakeFetch,
+  );
+  assert.equal(starRes.status, 204);
+  assert.equal(starRes.body, null);
+  assert.equal(starRes.headers.get("content-type"), null);
+
+  const redirectRes = await handleRequest(
+    new Request("https://proxy.example/gh/repos/acme/demo", {
+      headers: { Authorization: "Bearer gho_secret" },
+    }),
+    {},
+    fakeFetch,
+  );
+  assert.equal(redirectRes.status, 502);
+  assert.deepEqual(calledHosts, ["api.github.com", "api.github.com"]);
+});
