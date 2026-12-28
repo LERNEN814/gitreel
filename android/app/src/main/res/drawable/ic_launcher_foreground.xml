@@ -1,30 +1,103 @@
+<?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <path android:pathData="M31,63.928c0,0 6.4,-11 12.1,-13.1c7.2,-2.6 26,-1.4 26,-1.4l38.1,38.1L107,108.928l-32,-1L31,63.928z">
+
+    <!-- Soft Cyan-Blue Aura Behind Play Emblem -->
+    <path android:pathData="M24,24h60v60h-60z">
         <aapt:attr name="android:fillColor">
             <gradient
-                android:endX="85.84757"
-                android:endY="92.4963"
-                android:startX="42.9492"
-                android:startY="49.59793"
-                android:type="linear">
-                <item
-                    android:color="#44000000"
-                    android:offset="0.0" />
-                <item
-                    android:color="#00000000"
-                    android:offset="1.0" />
+                android:type="radial"
+                android:centerX="56"
+                android:centerY="54"
+                android:gradientRadius="32">
+                <item android:offset="0.0" android:color="#3A38BDF8" />
+                <item android:offset="0.65" android:color="#163B82F6" />
+                <item android:offset="1.0" android:color="#003B82F6" />
             </gradient>
         </aapt:attr>
     </path>
+
+    <!-- Rounded Short-Video Play Silhouette (Translucent Glass Fill + Electric Gradient Border) -->
     <path
-        android:fillColor="#FFFFFF"
-        android:fillType="nonZero"
-        android:pathData="M65.3,45.828l3.8,-6.6c0.2,-0.4 0.1,-0.9 -0.3,-1.1c-0.4,-0.2 -0.9,-0.1 -1.1,0.3l-3.9,6.7c-6.3,-2.8 -13.4,-2.8 -19.7,0l-3.9,-6.7c-0.2,-0.4 -0.7,-0.5 -1.1,-0.3C38.8,38.328 38.7,38.828 38.9,39.228l3.8,6.6C36.2,49.428 31.7,56.028 31,63.928h46C76.3,56.028 71.8,49.428 65.3,45.828zM43.4,57.328c-0.8,0 -1.5,-0.5 -1.8,-1.2c-0.3,-0.7 -0.1,-1.5 0.4,-2.1c0.5,-0.5 1.4,-0.7 2.1,-0.4c0.7,0.3 1.2,1 1.2,1.8C45.3,56.528 44.5,57.328 43.4,57.328L43.4,57.328zM64.6,57.328c-0.8,0 -1.5,-0.5 -1.8,-1.2s-0.1,-1.5 0.4,-2.1c0.5,-0.5 1.4,-0.7 2.1,-0.4c0.7,0.3 1.2,1 1.2,1.8C66.5,56.528 65.6,57.328 64.6,57.328L64.6,57.328z"
-        android:strokeWidth="1"
-        android:strokeColor="#00000000" />
+        android:pathData="M36,33.5 C36,29.4 40.4,26.9 43.9,28.9 L78.8,49.4 C82.3,51.4 82.3,56.6 78.8,58.6 L43.9,79.1 C40.4,81.1 36,78.6 36,74.5 Z"
+        android:strokeWidth="4.2"
+        android:strokeLineJoin="round"
+        android:strokeLineCap="round">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="36"
+                android:startY="28"
+                android:endX="81"
+                android:endY="78">
+                <item android:offset="0.0" android:color="#3338BDF8" />
+                <item android:offset="0.55" android:color="#283B82F6" />
+                <item android:offset="1.0" android:color="#338B5CF6" />
+            </gradient>
+        </aapt:attr>
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:type="linear"
+                android:startX="35"
+                android:startY="28"
+                android:endX="82"
+                android:endY="76">
+                <item android:offset="0.0" android:color="#FF38BDF8" />
+                <item android:offset="0.5" android:color="#FF3B82F6" />
+                <item android:offset="1.0" android:color="#FFA855F7" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Integrated Git Main Trunk (Vertical Spine) -->
+    <path
+        android:pathData="M47,42.5 L47,65.5"
+        android:strokeWidth="3.6"
+        android:strokeLineCap="round"
+        android:strokeColor="#FFF1F5F9"
+        android:fillColor="#00000000" />
+
+    <!-- Integrated Git Feature Branch Curving Into Play Apex -->
+    <path
+        android:pathData="M47,63 C47,55.5 54,54 63.5,54"
+        android:strokeWidth="3.6"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:type="linear"
+                android:startX="47"
+                android:startY="63"
+                android:endX="66"
+                android:endY="54">
+                <item android:offset="0.0" android:color="#FFF1F5F9" />
+                <item android:offset="1.0" android:color="#FF38BDF8" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Top Commit Node -->
+    <path
+        android:pathData="M47,39.5 m-4.1,0 a4.1,4.1 0 1,0 8.2,0 a4.1,4.1 0 1,0 -8.2,0"
+        android:fillColor="#FF0D1321"
+        android:strokeWidth="3.2"
+        android:strokeColor="#FF38BDF8" />
+
+    <!-- Bottom Commit Node -->
+    <path
+        android:pathData="M47,68.5 m-4.1,0 a4.1,4.1 0 1,0 8.2,0 a4.1,4.1 0 1,0 -8.2,0"
+        android:fillColor="#FF0D1321"
+        android:strokeWidth="3.2"
+        android:strokeColor="#FF818CF8" />
+
+    <!-- Apex Discovery Node (Bright Star-White Core + Cyan Ring) -->
+    <path
+        android:pathData="M67.5,54 m-4.6,0 a4.6,4.6 0 1,0 9.2,0 a4.6,4.6 0 1,0 -9.2,0"
+        android:fillColor="#FFF8FAFC"
+        android:strokeWidth="2.4"
+        android:strokeColor="#FF38BDF8" />
 </vector>
