@@ -111,7 +111,7 @@ fun ActionRail(
 
     RailButton(
       icon = if (isStarred) Icons.Rounded.Star else Icons.Outlined.StarOutline,
-      label = formatCount(repo.stars + if (isStarred) 1 else 0),
+      label = formatCount(repo.stars),
       tint = if (isStarred) colors.starGold else colors.textPrimary,
       iconScale = starScale,
       onClick = {

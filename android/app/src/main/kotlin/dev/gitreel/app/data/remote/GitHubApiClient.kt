@@ -14,6 +14,11 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
 
+class GitHubHttpException(
+  val statusCode: Int,
+  message: String,
+) : IOException(message)
+
 @Immutable
 @Serializable
 data class GitHubUser(
@@ -85,82 +90,114 @@ class GitHubApiClient(
     return builder
   }
 
+  private fun apiUrl(vararg segments: String, query: Map<String, String> = emptyMap()): String {
+    val builder = apiBaseUrl.toHttpUrl().newBuilder()
+    for (seg in segments) {
+      if (seg.isNotEmpty()) builder.addPathSegment(seg)
+    }
+    for ((k, v) in query) {
+      builder.addQueryParameter(k, v)
+    }
+    return builder.build().toString()
+  }
+
+  private fun splitRepo(fullName: String): Pair<String, String> {
+    val owner = fullName.substringBefore('/').trim()
+    val repo = fullName.substringAfter('/', "").trim()
+    require(owner.isNotEmpty() && repo.isNotEmpty() && !repo.contains('/')) { "Invalid repo full_name: $fullName" }
+    return owner to repo
+  }
+
   suspend fun fetchAuthenticatedUser(explicitToken: String? = null): GitHubUser = withContext(Dispatchers.IO) {
     val token = explicitToken?.trim() ?: tokenProvider()?.trim()
       ?: throw IOException("Missing token")
     val req = Request.Builder()
-      .url("$apiBaseUrl/user")
+      .url(apiUrl("user"))
       .header("Accept", "application/vnd.github+json")
+      .header("X-GitHub-Api-Version", "2022-11-28")
       .header("Authorization", "Bearer $token")
       .header("User-Agent", "GitReel-Android/1.0")
       .get()
       .build()
     httpClient.newCall(req).execute().use { res ->
-      if (!res.isSuccessful) throw IOException("GitHub /user HTTP ${res.code}")
+      if (!res.isSuccessful) throw GitHubHttpException(res.code, "GitHub /user HTTP ${res.code}")
       val body = res.body?.string() ?: throw IOException("Empty /user body")
       json.decodeFromString(GitHubUser.serializer(), body)
     }
   }
 
   suspend fun fetchUserProfile(login: String): GitHubUser = withContext(Dispatchers.IO) {
-    val req = baseRequest("$apiBaseUrl/users/$login").get().build()
+    val req = baseRequest(apiUrl("users", login.trim())).get().build()
     httpClient.newCall(req).execute().use { res ->
-      if (!res.isSuccessful) throw IOException("GitHub user HTTP ${res.code}")
+      if (!res.isSuccessful) throw GitHubHttpException(res.code, "GitHub user HTTP ${res.code}")
       json.decodeFromString(GitHubUser.serializer(), res.body?.string().orEmpty())
     }
   }
 
   suspend fun fetchUserRepos(login: String, perPage: Int = 30): List<GitHubRepoDto> = withContext(Dispatchers.IO) {
-    val req = baseRequest("$apiBaseUrl/users/$login/repos?sort=updated&per_page=$perPage").get().build()
+    val req = baseRequest(
+      apiUrl("users", login.trim(), "repos", query = mapOf("sort" to "updated", "per_page" to perPage.toString())),
+    ).get().build()
     httpClient.newCall(req).execute().use { res ->
-      if (!res.isSuccessful) throw IOException("GitHub user repos HTTP ${res.code}")
+      if (!res.isSuccessful) throw GitHubHttpException(res.code, "GitHub user repos HTTP ${res.code}")
       json.decodeFromString(ListSerializer(GitHubRepoDto.serializer()), res.body?.string().orEmpty())
     }
   }
 
   suspend fun fetchRepo(fullName: String): GitHubRepoDto = withContext(Dispatchers.IO) {
-    val req = baseRequest("$apiBaseUrl/repos/$fullName").get().build()
+    val (owner, repo) = splitRepo(fullName)
+    val req = baseRequest(apiUrl("repos", owner, repo)).get().build()
     httpClient.newCall(req).execute().use { res ->
-      if (!res.isSuccessful) throw IOException("GitHub repo HTTP ${res.code}")
+      if (!res.isSuccessful) throw GitHubHttpException(res.code, "GitHub repo HTTP ${res.code}")
       json.decodeFromString(GitHubRepoDto.serializer(), res.body?.string().orEmpty())
     }
   }
 
   suspend fun searchRepositories(query: String, sort: String = "stars", perPage: Int = 20): List<GitHubRepoDto> =
     withContext(Dispatchers.IO) {
-      val url = "$apiBaseUrl/search/repositories".toHttpUrl().newBuilder()
-        .addQueryParameter("q", query)
-        .addQueryParameter("sort", sort)
-        .addQueryParameter("order", "desc")
-        .addQueryParameter("per_page", perPage.coerceIn(1, 50).toString())
-        .build()
-      val req = baseRequest(url.toString()).get().build()
+      val url = apiUrl(
+        "search",
+        "repositories",
+        query = mapOf(
+          "q" to query,
+          "sort" to sort,
+          "order" to "desc",
+          "per_page" to perPage.coerceIn(1, 50).toString(),
+        ),
+      )
+      val req = baseRequest(url).get().build()
       httpClient.newCall(req).execute().use { res ->
-        if (!res.isSuccessful) throw IOException("GitHub search HTTP ${res.code}")
+        if (!res.isSuccessful) throw GitHubHttpException(res.code, "GitHub search HTTP ${res.code}")
         val body = res.body?.string().orEmpty()
         json.decodeFromString(GitHubSearchResponse.serializer(), body).items
       }
     }
 
   suspend fun fetchStarredRepos(perPage: Int = 50): List<GitHubRepoDto> = withContext(Dispatchers.IO) {
-    val req = baseRequest("$apiBaseUrl/user/starred?per_page=$perPage", requireAuth = true).get().build()
+    val req = baseRequest(
+      apiUrl("user", "starred", query = mapOf("per_page" to perPage.toString())),
+      requireAuth = true,
+    ).get().build()
     httpClient.newCall(req).execute().use { res ->
-      if (!res.isSuccessful) throw IOException("GitHub starred HTTP ${res.code}")
+      if (!res.isSuccessful) throw GitHubHttpException(res.code, "GitHub starred HTTP ${res.code}")
       json.decodeFromString(ListSerializer(GitHubRepoDto.serializer()), res.body?.string().orEmpty())
     }
   }
 
   suspend fun fetchFollowing(perPage: Int = 30): List<GitHubUser> = withContext(Dispatchers.IO) {
-    val req = baseRequest("$apiBaseUrl/user/following?per_page=$perPage", requireAuth = true).get().build()
+    val req = baseRequest(
+      apiUrl("user", "following", query = mapOf("per_page" to perPage.toString())),
+      requireAuth = true,
+    ).get().build()
     httpClient.newCall(req).execute().use { res ->
-      if (!res.isSuccessful) throw IOException("GitHub following HTTP ${res.code}")
+      if (!res.isSuccessful) throw GitHubHttpException(res.code, "GitHub following HTTP ${res.code}")
       json.decodeFromString(ListSerializer(GitHubUser.serializer()), res.body?.string().orEmpty())
     }
   }
 
   suspend fun setStarred(fullName: String, star: Boolean) = withContext(Dispatchers.IO) {
-    val url = "$apiBaseUrl/user/starred/$fullName"
-    val builder = baseRequest(url, requireAuth = true)
+    val (owner, repo) = splitRepo(fullName)
+    val builder = baseRequest(apiUrl("user", "starred", owner, repo), requireAuth = true)
     val req = if (star) {
       builder.put(ByteArray(0).toRequestBody(null)).build()
     } else {
@@ -168,17 +205,18 @@ class GitHubApiClient(
     }
     httpClient.newCall(req).execute().use { res ->
       if (!res.isSuccessful && res.code != 204 && res.code != 304) {
-        throw IOException("Star mutation HTTP ${res.code}")
+        throw GitHubHttpException(res.code, "Star mutation HTTP ${res.code}")
       }
     }
   }
 
   suspend fun forkRepo(fullName: String): String = withContext(Dispatchers.IO) {
-    val req = baseRequest("$apiBaseUrl/repos/$fullName/forks", requireAuth = true)
+    val (owner, repo) = splitRepo(fullName)
+    val req = baseRequest(apiUrl("repos", owner, repo, "forks"), requireAuth = true)
       .post("{}".toRequestBody("application/json".toMediaType()))
       .build()
     httpClient.newCall(req).execute().use { res ->
-      if (!res.isSuccessful && res.code != 202) throw IOException("Fork HTTP ${res.code}")
+      if (!res.isSuccessful && res.code != 202) throw GitHubHttpException(res.code, "Fork HTTP ${res.code}")
       val dto = runCatching {
         json.decodeFromString(GitHubRepoDto.serializer(), res.body?.string().orEmpty())
       }.getOrNull()
@@ -187,8 +225,7 @@ class GitHubApiClient(
   }
 
   suspend fun setFollowing(login: String, follow: Boolean) = withContext(Dispatchers.IO) {
-    val url = "$apiBaseUrl/user/following/$login"
-    val builder = baseRequest(url, requireAuth = true)
+    val builder = baseRequest(apiUrl("user", "following", login.trim()), requireAuth = true)
     val req = if (follow) {
       builder.put(ByteArray(0).toRequestBody(null)).build()
     } else {
@@ -196,16 +233,21 @@ class GitHubApiClient(
     }
     httpClient.newCall(req).execute().use { res ->
       if (!res.isSuccessful && res.code != 204 && res.code != 304) {
-        throw IOException("Follow mutation HTTP ${res.code}")
+        throw GitHubHttpException(res.code, "Follow mutation HTTP ${res.code}")
       }
     }
   }
 
   suspend fun fetchRawFile(fullName: String, branch: String, filePath: String): String? = withContext(Dispatchers.IO) {
+    val (owner, repo) = runCatching { splitRepo(fullName) }.getOrElse { return@withContext null }
     val cleanBranch = branch.ifBlank { "main" }
-    val url = "$rawBaseUrl/$fullName/$cleanBranch/$filePath"
+    val urlBuilder = rawBaseUrl.toHttpUrl().newBuilder()
+      .addPathSegment(owner)
+      .addPathSegment(repo)
+    cleanBranch.split('/').filter { it.isNotBlank() }.forEach { urlBuilder.addPathSegment(it) }
+    filePath.split('/').filter { it.isNotBlank() }.forEach { urlBuilder.addPathSegment(it) }
     val req = Request.Builder()
-      .url(url)
+      .url(urlBuilder.build())
       .header("User-Agent", "GitReel-Android/1.0")
       .get()
       .build()

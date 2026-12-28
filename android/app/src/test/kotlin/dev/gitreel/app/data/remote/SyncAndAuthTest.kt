@@ -402,4 +402,60 @@ class SyncAndAuthTest {
     assertEquals("cargo install safe-cli", card.installCmd)
     assertFalse(card.avatarUrl.contains("127.0.0.1"))
   }
+
+  @Test
+  fun deviceAuthClient_parsesDeviceFlowDisabledErrorJson_andPatNormalizesBearerPrefix() = runTest {
+    val server = MockWebServer()
+    var seenAuthHeader: String? = null
+    server.dispatcher = object : Dispatcher() {
+      override fun dispatch(request: RecordedRequest): MockResponse {
+        val p = request.path.orEmpty()
+        return when {
+          p == "/login/device/code" -> MockResponse()
+            .setResponseCode(200)
+            .setBody("""{"error":"device_flow_disabled","error_description":"Device flow is not enabled for this OAuth app"}""")
+          p == "/user" -> {
+            seenAuthHeader = request.getHeader("Authorization")
+            if (seenAuthHeader == "Bearer ghp_clean123") {
+              MockResponse().setBody("""{"id":10,"login":"octo","avatar_url":"https://avatars.githubusercontent.com/u/10"}""")
+            } else {
+              MockResponse().setResponseCode(401).setBody("""{"message":"Bad credentials"}""")
+            }
+          }
+          else -> MockResponse().setResponseCode(404)
+        }
+      }
+    }
+    server.start()
+    try {
+      val base = server.url("").toString().trimEnd('/')
+      val http = OkHttpClient()
+      val tokenStore = makeTokenStore()
+      val api = GitHubApiClient(http, apiBaseUrl = base, rawBaseUrl = base, tokenProvider = { tokenStore.readToken() })
+      val deviceClient = DeviceAuthClient(http, oauthBaseUrl = base)
+      val authRepo = AuthRepository(tokenStore, api, deviceClient)
+
+      // 1. Device flow returning JSON error must throw DeviceFlowException with clear Chinese guidance, not MissingFieldException
+      val devErr = runCatching { authRepo.startDeviceFlow("Ov23li_disabled") }.exceptionOrNull()
+      assertTrue("Expected DeviceFlowException, got $devErr", devErr is DeviceFlowException)
+      assertTrue(
+        "Expected Chinese guidance mentioning Enable Device Flow, got ${AuthRepository.formatAuthError(devErr!!)}",
+        AuthRepository.formatAuthError(devErr).contains("Enable Device Flow"),
+      )
+
+      // 2. PAT pasted with "Bearer " prefix and trailing newline must normalize and succeed
+      val ok = authRepo.signInWithPat("  Bearer ghp_clean123\r\n ")
+      assertTrue("Expected PAT with Bearer prefix & newline to succeed, got $ok", ok.isSuccess)
+      assertEquals("Bearer ghp_clean123", seenAuthHeader)
+
+      // 3. Invalid PAT must return typed GitHubHttpException(401) and clear Chinese message
+      val bad = authRepo.signInWithPat("ghp_wrong")
+      assertTrue(bad.isFailure)
+      val err = bad.exceptionOrNull()
+      assertTrue("Expected GitHubHttpException, got $err", err is GitHubHttpException && err.statusCode == 401)
+      assertTrue(AuthRepository.formatAuthError(err!!).contains("令牌无效"))
+    } finally {
+      server.shutdown()
+    }
+  }
 }

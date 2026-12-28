@@ -49,6 +49,7 @@ class HomeFeedViewModel(
   private val writeFollowedOwners: suspend (Set<String>) -> Unit = {},
   private val fetchRemoteFollowing: suspend () -> Set<String>? = { null },
   private val fetchRemoteStarredIds: suspend () -> Set<Long>? = { null },
+  private val onLoginSucceeded: () -> Unit = {},
   private val nowProvider: () -> Long = { System.currentTimeMillis() },
 ) : ViewModel() {
 
@@ -359,8 +360,11 @@ class HomeFeedViewModel(
         }
         loadSavedSets()
         hydrateRemoteSocialState()
+        onLoginSucceeded()
         if (executed != null) {
           _uiState.update { it.copy(toastMessage = "登录成功，已自动完成刚才的操作") }
+        } else {
+          _uiState.update { it.copy(toastMessage = "登录成功，已开启个人图谱召回") }
         }
       }
     }

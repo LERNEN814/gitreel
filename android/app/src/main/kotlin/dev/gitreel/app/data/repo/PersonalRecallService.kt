@@ -1,13 +1,19 @@
 package dev.gitreel.app.data.repo
 
 import dev.gitreel.app.data.model.CustomRadar
+import dev.gitreel.app.data.model.MediaKind
 import dev.gitreel.app.data.model.RepoCard
 import dev.gitreel.app.data.remote.ClientReadmeEnricher
 import dev.gitreel.app.data.remote.GitHubApiClient
 import dev.gitreel.app.data.remote.GitHubRepoDto
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import java.time.Instant
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
@@ -82,11 +88,7 @@ class PersonalRecallService(
       }
     }
 
-    val cards = mutableListOf<RepoCard>()
-    for ((dto, label) in deduped.values.take(15)) {
-      val md = api.fetchReadme(dto.fullName, dto.defaultBranch)
-      cards.add(ClientReadmeEnricher.enrichDto(dto, md, sourceLabel = label))
-    }
+    val cards = enrichBatch(deduped.values.take(15).toList())
     if (cards.isNotEmpty()) {
       storage.upsertRepos(cards)
     }
@@ -95,19 +97,41 @@ class PersonalRecallService(
 
   private suspend fun enrichAndStore(dtos: List<GitHubRepoDto>, sourceLabel: String): List<RepoCard> {
     val clean = dtos.filter { !it.fork && !it.archived && !it.disabled && !it.private && !it.description.isNullOrBlank() }
-    val enriched = clean.take(12).map { dto ->
-      val md = api.fetchReadme(dto.fullName, dto.defaultBranch)
-      ClientReadmeEnricher.enrichDto(dto, md, sourceLabel = sourceLabel)
-    }
+    val enriched = enrichBatch(clean.take(12).map { it to sourceLabel })
     if (enriched.isNotEmpty()) {
       storage.upsertRepos(enriched)
     }
     return enriched
   }
 
-  private fun buildRadarQuery(radar: CustomRadar): String = buildList {
+  private suspend fun enrichBatch(pairs: List<Pair<GitHubRepoDto, String>>): List<RepoCard> = coroutineScope {
+    val existingById = storage.getAllRepos().associateBy { it.id }
+    val sem = Semaphore(4)
+    pairs.map { (dto, label) ->
+      async {
+        val cached = existingById[dto.id]
+        if (cached != null && cached.media.any { it.kind != MediaKind.OG } && cached.summaryEn.isNotBlank()) {
+          cached.copy(
+            stars = dto.stargazersCount.coerceAtLeast(cached.stars),
+            forks = dto.forksCount.coerceAtLeast(cached.forks),
+            sourceLabel = label,
+          )
+        } else {
+          sem.withPermit {
+            val md = api.fetchReadme(dto.fullName, dto.defaultBranch)
+            ClientReadmeEnricher.enrichDto(dto, md, sourceLabel = label)
+          }
+        }
+      }
+    }.awaitAll()
+  }
+
+  internal fun buildRadarQuery(radar: CustomRadar): String = buildList {
     if (!radar.keyword.isNullOrBlank()) add(radar.keyword.trim())
-    if (!radar.topic.isNullOrBlank()) add("topic:${radar.topic.trim()}")
+    if (!radar.topic.isNullOrBlank()) {
+      val cleanTopic = radar.topic.trim().lowercase().replace(Regex("\\s+"), "-")
+      add("topic:$cleanTopic")
+    }
     if (!radar.language.isNullOrBlank()) add("language:\"${radar.language.trim()}\"")
     val starClause = if (radar.maxStars != null) {
       "stars:${radar.minStars}..${radar.maxStars}"

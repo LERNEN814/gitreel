@@ -99,10 +99,23 @@ fun GeekParticleBackground(
   val lifecycleOwner = LocalLifecycleOwner.current
   var inForeground by remember { mutableStateOf(true) }
 
+  var reducedMotion by remember(context) {
+    mutableStateOf(
+      runCatching {
+        Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+      }.getOrDefault(false),
+    )
+  }
+
   DisposableEffect(lifecycleOwner) {
     val obs = LifecycleEventObserver { _, event ->
       when (event) {
-        Lifecycle.Event.ON_RESUME -> inForeground = true
+        Lifecycle.Event.ON_RESUME -> {
+          inForeground = true
+          reducedMotion = runCatching {
+            Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+          }.getOrDefault(false)
+        }
         Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> inForeground = false
         else -> Unit
       }
@@ -111,15 +124,16 @@ fun GeekParticleBackground(
     onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
   }
 
-  val reducedMotion = remember(context) {
-    runCatching {
-      Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
-    }.getOrDefault(false)
-  }
-
   val count = if (mode == ParticleMode.GEEK) 42 else 32
   val engine = remember(count) { ParticleFieldEngine(count = count) }
   var frameTick by remember { mutableLongStateOf(0L) }
+
+  // Cached ambient glow brush so frame ticks allocate zero Brush / List objects
+  var cachedAccentRgb by remember { mutableStateOf(Int.MIN_VALUE) }
+  var cachedDark by remember { mutableStateOf(isDark) }
+  var cachedW by remember { mutableStateOf(-1f) }
+  var cachedH by remember { mutableStateOf(-1f) }
+  var cachedGlowBrush by remember { mutableStateOf<Brush?>(null) }
 
   val shouldAnimate = mode != ParticleMode.OFF && !paused && inForeground && !reducedMotion
   LaunchedEffect(shouldAnimate, engine) {
@@ -145,19 +159,35 @@ fun GeekParticleBackground(
     // Read tick inside draw scope so animation never triggers Compose recomposition
     @Suppress("UNUSED_VARIABLE")
     val tick = frameTick
-    val accentColor = Color(accentRgbProvider())
+    val rgbInt = accentRgbProvider()
+    val accentColor = Color(rgbInt)
     val w = size.width
     val h = size.height
 
-    // Subtle top ambient wash keyed to current card language/cover color
-    val glowAlpha = if (isDark) 0.14f else 0.08f
-    drawRect(
-      brush = Brush.radialGradient(
+    // Subtle top ambient wash keyed to current card language/cover color (cached across frames)
+    val glowBrush = if (
+      cachedGlowBrush != null &&
+      cachedAccentRgb == rgbInt &&
+      cachedDark == isDark &&
+      cachedW == w &&
+      cachedH == h
+    ) {
+      cachedGlowBrush!!
+    } else {
+      val glowAlpha = if (isDark) 0.14f else 0.08f
+      Brush.radialGradient(
         colors = listOf(accentColor.copy(alpha = glowAlpha), Color.Transparent),
         center = Offset(w * 0.5f, h * 0.14f),
         radius = maxOf(w, h) * 0.65f,
-      ),
-    )
+      ).also {
+        cachedAccentRgb = rgbInt
+        cachedDark = isDark
+        cachedW = w
+        cachedH = h
+        cachedGlowBrush = it
+      }
+    }
+    drawRect(brush = glowBrush)
 
     if (mode == ParticleMode.OFF) return@Canvas
 

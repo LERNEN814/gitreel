@@ -13,12 +13,18 @@ android {
     applicationId = "dev.gitreel.app"
     minSdk = 26
     targetSdk = 35
-    versionCode = 1
-    versionName = "1.0.0"
+    versionCode = 2
+    versionName = "0.2.0"
 
-    buildConfigField("String", "DEFAULT_SHARD_BASE_URL", "\"https://raw.githubusercontent.com/your-org/gitreel/data\"")
-    buildConfigField("String", "DEFAULT_JSDELIVR_BASE_URL", "\"https://fastly.jsdelivr.net/gh/your-org/gitreel@data\"")
-    buildConfigField("String", "DEFAULT_GITHUB_CLIENT_ID", "\"\"")
+    val configuredClientId = (
+      project.findProperty("GITREEL_GITHUB_CLIENT_ID")?.toString()
+        ?: System.getenv("GITREEL_GITHUB_CLIENT_ID")
+        ?: ""
+      ).trim().replace("\"", "")
+
+    buildConfigField("String", "DEFAULT_SHARD_BASE_URL", "\"https://raw.githubusercontent.com/LERNEN814/gitreel/data\"")
+    buildConfigField("String", "DEFAULT_JSDELIVR_BASE_URL", "\"https://fastly.jsdelivr.net/gh/LERNEN814/gitreel@data\"")
+    buildConfigField("String", "DEFAULT_GITHUB_CLIENT_ID", "\"$configuredClientId\"")
   }
 
   buildTypes {

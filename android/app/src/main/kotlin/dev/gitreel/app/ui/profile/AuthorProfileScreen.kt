@@ -1,5 +1,6 @@
 package dev.gitreel.app.ui.profile
 
+import android.content.Intent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -35,6 +36,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import coil3.ImageLoader
 import coil3.compose.AsyncImage
@@ -63,11 +65,13 @@ fun AuthorProfileScreen(
   onDoubleTapStar: (RepoCard) -> Unit = onStarTap,
   onForkTap: (RepoCard) -> Unit,
   onWatchLaterTap: (RepoCard) -> Unit,
+  onTopicClick: (String) -> Unit = {},
   onOpenDetail: (RepoCard) -> Unit,
   onBack: () -> Unit,
 ) {
   val state by viewModel.uiState.collectAsState()
   val colors = LocalGitReelColors.current
+  val context = LocalContext.current
 
   LaunchedEffect(login) {
     viewModel.loadAuthor(login)
@@ -108,9 +112,18 @@ fun AuthorProfileScreen(
           onDoubleTapStar = { onDoubleTapStar(repo) },
           onForkClick = { onForkTap(repo) },
           onWatchLaterClick = { onWatchLaterTap(repo) },
-          onShareClick = {},
+          onShareClick = {
+            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+              type = "text/plain"
+              putExtra(
+                Intent.EXTRA_TEXT,
+                "${repo.fullName} — ${repo.displayHook(preferChinese)}\nhttps://github.com/${repo.fullName}",
+              )
+            }
+            context.startActivity(Intent.createChooser(shareIntent, "分享项目"))
+          },
           onLongPress = { onOpenDetail(repo) },
-          onTopicClick = {},
+          onTopicClick = onTopicClick,
           onCarouselCompleted = {},
         )
       }

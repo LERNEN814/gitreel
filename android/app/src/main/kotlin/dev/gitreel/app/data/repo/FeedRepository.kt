@@ -1,6 +1,7 @@
 package dev.gitreel.app.data.repo
 
 import androidx.compose.runtime.Immutable
+import androidx.room.withTransaction
 import dev.gitreel.app.data.local.BlockEntity
 import dev.gitreel.app.data.local.FeedQueueEntity
 import dev.gitreel.app.data.local.GitReelDatabase
@@ -107,8 +108,10 @@ class RoomFeedStorage(private val db: GitReelDatabase) : FeedStorage {
       profile.ownerWeights.forEach { (k, v) -> add(TasteWeightEntity("owner", k, v, profile.updatedAtMs)) }
       profile.tierWeights.forEach { (k, v) -> add(TasteWeightEntity("tier", k.name, v, profile.updatedAtMs)) }
     }
-    db.tasteDao().clearAll()
-    if (entities.isNotEmpty()) db.tasteDao().upsertAll(entities)
+    db.withTransaction {
+      db.tasteDao().clearAll()
+      if (entities.isNotEmpty()) db.tasteDao().upsertAll(entities)
+    }
   }
 
   override suspend fun clearTasteProfile() {
@@ -248,9 +251,14 @@ class FeedRepository(
       val cutoff = nowProvider() - LocalRanker.COOLDOWN_MS
       val blockedRepos = storage.getBlockedRepoIds()
       val blockedOwners = storage.getBlockedOwners()
+      val blockedKeywords = storage.getBlockedKeywords()
+      val starredIds = storage.getSavedIds("starred")
       val validCached = cachedQueue.filter { card ->
+        val haystack = "${card.fullName} ${card.hookEn} ${card.hookZh.orEmpty()} ${card.topics.joinToString(" ")}".lowercase()
         card.id !in blockedRepos &&
+          card.id !in starredIds &&
           card.owner.lowercase() !in blockedOwners &&
+          blockedKeywords.none { kw -> kw.isNotBlank() && haystack.contains(kw) } &&
           (seen[card.id] == null || seen[card.id]!! < cutoff)
       }
       if (validCached.size >= MIN_HOT_BUFFER) {
@@ -356,12 +364,34 @@ class FeedRepository(
     val current = storage.getTasteProfile()
     val seeded = TasteEngine.seedInterests(current, topics, nowProvider())
     storage.saveTasteProfile(seeded)
-    // Rebuild currently loaded channel queues so initial feed immediately reflects choices
-    val loadedChannels = synchronized(channelFlows) { channelFlows.keys.toList() }
-    for (ch in loadedChannels) {
-      val ranked = buildRankedBatch(ch, freshSeed = true)
-      flowFor(ch).value = ChannelFeedState(ch, ranked.items, ranked.isReviewFallback, false)
+    rebuildLoadedChannels()
+  }
+
+  /**
+   * Immediately re-ranks all loaded in-memory channels and persists their queues
+   * (called after preference slider changes, taste resets, tag edits, or cloud sync).
+   */
+  suspend fun rebuildLoadedChannels() {
+    mutex.withLock {
+      val loadedChannels = synchronized(channelFlows) { channelFlows.keys.toList() }
+      for (ch in loadedChannels) {
+        val ranked = buildRankedBatch(ch, freshSeed = true)
+        flowFor(ch).value = ChannelFeedState(ch, ranked.items, ranked.isReviewFallback, false)
+        storage.saveChannelQueue(ch, ranked.items)
+      }
     }
+  }
+
+  suspend fun removeTasteTag(kind: String, key: String) {
+    val cur = storage.getTasteProfile()
+    val updated = when (kind) {
+      "lang" -> cur.copy(langWeights = cur.langWeights - key, updatedAtMs = nowProvider())
+      "topic" -> cur.copy(topicWeights = cur.topicWeights - key, updatedAtMs = nowProvider())
+      "owner" -> cur.copy(ownerWeights = cur.ownerWeights - key, updatedAtMs = nowProvider())
+      else -> cur
+    }
+    storage.saveTasteProfile(updated)
+    rebuildLoadedChannels()
   }
 
   suspend fun queryLocalRadar(radar: CustomRadar): List<RepoCard> {

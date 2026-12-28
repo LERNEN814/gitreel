@@ -19,21 +19,25 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
-import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -48,9 +52,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import coil3.ImageLoader
 import coil3.compose.AsyncImage
 import dev.gitreel.app.data.model.ParticleMode
@@ -79,7 +83,7 @@ fun MeAndSettingsScreen(
 ) {
   val state by viewModel.uiState.collectAsState()
   val colors = LocalGitReelColors.current
-  var mainTab by remember { mutableIntStateOf(initialSection) }
+  var mainTab by remember(initialSection) { mutableIntStateOf(initialSection) }
   var libTab by remember { mutableIntStateOf(0) } // 0 = Later, 1 = Stars, 2 = History
 
   LaunchedEffect(Unit) { viewModel.reload() }
@@ -112,7 +116,7 @@ fun MeAndSettingsScreen(
       Text(
         text = msg,
         style = GitReelTypography.chip,
-        color = colors.success,
+        color = if (msg.contains("失败") || msg.contains("必须")) colors.danger else colors.success,
         modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
       )
     }
@@ -159,6 +163,28 @@ fun MeAndSettingsScreen(
             }
           }
 
+          // Local Pool & Cloud Sync card
+          SectionCard {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+              Column(modifier = Modifier.weight(1f)) {
+                Text("本地缓存项目池：${state.totalPoolCount} 个", style = GitReelTypography.summary.copy(fontWeight = FontWeight.SemiBold), color = colors.textPrimary)
+                Text("默认每 2 小时从 LERNEN814/gitreel 云端分片增量同步", style = GitReelTypography.chip, color = colors.textMuted)
+              }
+              OutlinedButton(
+                enabled = !state.isSyncingPool,
+                onClick = { viewModel.triggerManualSync() },
+              ) {
+                if (state.isSyncingPool) {
+                  CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
+                } else {
+                  Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
+                }
+                Spacer(Modifier.width(4.dp))
+                Text("同步")
+              }
+            }
+          }
+
           // Library tabs: Watch Later / Stars / 30-day History
           Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilterPill("稍后看 (${state.watchLaterRepos.size})", libTab == 0) { libTab = 0 }
@@ -186,9 +212,9 @@ fun MeAndSettingsScreen(
         }
 
         1 -> {
-          // Personalization Sliders
+          // Personalization Sliders (live-rebuilds Home feed immediately)
           SectionCard {
-            Text("发现策略调节", style = GitReelTypography.hook, color = colors.textPrimary)
+            Text("发现策略调节（实时生效）", style = GitReelTypography.hook, color = colors.textPrimary)
             Spacer(Modifier.height(10.dp))
 
             val tierLabels = listOf("偏经典热门", "稳妥偏多", "均衡 (40/40/20)", "偏爱黑马", "极限挖宝")
@@ -219,16 +245,24 @@ fun MeAndSettingsScreen(
             )
           }
 
-          // Custom Radar Builder & List
+          // Custom Radar Builder & Editor
           SectionCard {
-            Text("自定义兴趣雷达", style = GitReelTypography.hook, color = colors.textPrimary)
-            Text("雷达会置顶到首页顶栏；未登录秒搜本地大池，登录后自动后台捞取 GitHub 长尾新仓。", style = GitReelTypography.chip, color = colors.textMuted)
-            Spacer(Modifier.height(10.dp))
-
+            var editingId by remember { mutableStateOf<String?>(null) }
             var title by remember { mutableStateOf("") }
             var lang by remember { mutableStateOf("") }
             var topic by remember { mutableStateOf("") }
             var keyword by remember { mutableStateOf("") }
+            var minStarsText by remember { mutableStateOf("50") }
+            var maxStarsText by remember { mutableStateOf("") }
+
+            Text(
+              text = if (editingId == null) "自定义兴趣雷达" else "编辑雷达：$title",
+              style = GitReelTypography.hook,
+              color = colors.textPrimary,
+            )
+            Text("雷达会置顶到首页顶栏；未登录秒搜本地大池，登录后自动后台捞取 GitHub 长尾新仓。", style = GitReelTypography.chip, color = colors.textMuted)
+            Spacer(Modifier.height(10.dp))
+
             OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("雷达名称（如 Compose 黑马）") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             Spacer(Modifier.height(6.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -237,16 +271,46 @@ fun MeAndSettingsScreen(
             }
             Spacer(Modifier.height(6.dp))
             OutlinedTextField(value = keyword, onValueChange = { keyword = it }, label = { Text("关键词 (可选)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            Spacer(Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+              OutlinedTextField(
+                value = minStarsText,
+                onValueChange = { minStarsText = it.filter(Char::isDigit) },
+                label = { Text("最低 Star") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                singleLine = true,
+                modifier = Modifier.weight(1f),
+              )
+              OutlinedTextField(
+                value = maxStarsText,
+                onValueChange = { maxStarsText = it.filter(Char::isDigit) },
+                label = { Text("最高 Star (可留空)") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                singleLine = true,
+                modifier = Modifier.weight(1f),
+              )
+            }
             Spacer(Modifier.height(8.dp))
-            Button(
-              enabled = title.isNotBlank() && (lang.isNotBlank() || topic.isNotBlank() || keyword.isNotBlank()),
-              onClick = {
-                viewModel.addCustomRadar(title, lang, topic, keyword, minStars = 50, maxStars = null)
-                title = ""; lang = ""; topic = ""; keyword = ""
-              },
-              shape = RoundedCornerShape(10.dp),
-            ) {
-              Text("添加自定义雷达")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+              Button(
+                enabled = title.isNotBlank() && (lang.isNotBlank() || topic.isNotBlank() || keyword.isNotBlank()),
+                onClick = {
+                  val minS = minStarsText.toIntOrNull() ?: 50
+                  val maxS = maxStarsText.toIntOrNull()
+                  viewModel.saveCustomRadar(editingId, title, lang, topic, keyword, minStars = minS, maxStars = maxS)
+                  editingId = null; title = ""; lang = ""; topic = ""; keyword = ""; minStarsText = "50"; maxStarsText = ""
+                },
+                shape = RoundedCornerShape(10.dp),
+              ) {
+                Text(if (editingId == null) "添加自定义雷达" else "保存修改")
+              }
+              if (editingId != null) {
+                OutlinedButton(
+                  onClick = {
+                    editingId = null; title = ""; lang = ""; topic = ""; keyword = ""; minStarsText = "50"; maxStarsText = ""
+                  },
+                ) { Text("取消编辑") }
+              }
             }
 
             if (state.radars.isNotEmpty()) {
@@ -262,8 +326,27 @@ fun MeAndSettingsScreen(
                 ) {
                   Column(modifier = Modifier.weight(1f)) {
                     Text(radar.title, style = GitReelTypography.summary.copy(fontWeight = FontWeight.SemiBold), color = colors.textPrimary)
-                    val desc = listOfNotNull(radar.language?.let { "语言:$it" }, radar.topic?.let { "topic:$it" }, radar.keyword?.let { "词:$it" }).joinToString(" · ")
+                    val starDesc = if (radar.maxStars != null) "★${radar.minStars}..${radar.maxStars}" else "★≥${radar.minStars}"
+                    val desc = listOfNotNull(
+                      radar.language?.let { "语言:$it" },
+                      radar.topic?.let { "topic:$it" },
+                      radar.keyword?.let { "词:$it" },
+                      starDesc,
+                    ).joinToString(" · ")
                     Text(desc, style = GitReelTypography.chip, color = colors.textMuted)
+                  }
+                  IconButton(
+                    onClick = {
+                      editingId = radar.id
+                      title = radar.title
+                      lang = radar.language.orEmpty()
+                      topic = radar.topic.orEmpty()
+                      keyword = radar.keyword.orEmpty()
+                      minStarsText = radar.minStars.toString()
+                      maxStarsText = radar.maxStars?.toString().orEmpty()
+                    },
+                  ) {
+                    Icon(Icons.Rounded.Edit, contentDescription = "编辑", tint = colors.accent)
                   }
                   IconButton(onClick = { viewModel.deleteRadar(radar.id) }) {
                     Icon(Icons.Rounded.DeleteOutline, contentDescription = "删除", tint = colors.danger)
@@ -273,32 +356,28 @@ fun MeAndSettingsScreen(
             }
           }
 
-          // Learned Top Tastes & Reset
+          // Learned Top Tastes (individually removable) & Reset
           SectionCard {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
               Text("本机学到的口味标签", style = GitReelTypography.hook, color = colors.textPrimary)
               OutlinedButton(onClick = { viewModel.resetTaste() }) { Text("一键重置") }
             }
+            Text("点击标签右侧 × 可移除单项偏好并立即重排首页。", style = GitReelTypography.chip, color = colors.textMuted)
             Spacer(Modifier.height(8.dp))
-            val topTags = (state.taste.langWeights.entries.map { "语言:${it.key}" to it.value } +
-              state.taste.topicWeights.entries.map { "#${it.key}" to it.value })
-              .filter { it.second > 0.2 }
-              .sortedByDescending { it.second }
+            val topTags = (state.taste.langWeights.entries.map { Triple("lang", it.key, "语言:${it.key}" to it.value) } +
+              state.taste.topicWeights.entries.map { Triple("topic", it.key, "#${it.key}" to it.value) })
+              .filter { it.third.second > 0.2 }
+              .sortedByDescending { it.third.second }
               .take(12)
             if (topTags.isEmpty()) {
               Text("多刷几张卡片或 Star 几个仓库，这里会实时展示你的偏好画像（仅存本机）。", style = GitReelTypography.chip, color = colors.textMuted)
             } else {
               FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                for ((label, weight) in topTags) {
-                  Text(
-                    text = "$label +${String.format("%.1f", weight)}",
-                    style = GitReelTypography.chip,
-                    color = colors.accent,
-                    modifier = Modifier
-                      .clip(RoundedCornerShape(8.dp))
-                      .background(colors.accent.copy(alpha = 0.14f))
-                      .padding(horizontal = 8.dp, vertical = 4.dp),
-                  )
+                for ((kind, rawKey, pair) in topTags) {
+                  val (label, weight) = pair
+                  RemovableChip("$label +${String.format("%.1f", weight)}") {
+                    viewModel.removeTasteTag(kind, rawKey)
+                  }
                 }
               }
             }
@@ -365,33 +444,54 @@ fun MeAndSettingsScreen(
             }
           }
 
-          // BYOK LLM README Translator
+          // BYOK LLM README Translator with Test Connection
           SectionCard {
             Text("详情页 BYOK 中译（OpenAI 兼容接口）", style = GitReelTypography.hook, color = colors.textPrimary)
-            Text("仓库无官方中文 README 时，用于按块翻译英文正文（代码块原样保留并缓存到本机）。", style = GitReelTypography.chip, color = colors.textMuted)
+            Text("仓库无官方中文 README 时，用于按块翻译英文正文（代码块原样保留，API Key 用 Keystore 加密存储）。", style = GitReelTypography.chip, color = colors.textMuted)
             Spacer(Modifier.height(8.dp))
             var baseUrl by remember(preferences.byokConfig.baseUrl) { mutableStateOf(preferences.byokConfig.baseUrl) }
             var apiKey by remember(preferences.byokConfig.apiKey) { mutableStateOf(preferences.byokConfig.apiKey) }
             var model by remember(preferences.byokConfig.model) { mutableStateOf(preferences.byokConfig.model) }
             OutlinedTextField(value = baseUrl, onValueChange = { baseUrl = it }, label = { Text("API Base URL") }, placeholder = { Text("https://api.deepseek.com/v1") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            if (baseUrl.isNotBlank() && !baseUrl.trim().startsWith("https://")) {
+              Text("提示：Base URL 必须以 https:// 开头", style = GitReelTypography.chip, color = colors.danger)
+            }
             Spacer(Modifier.height(6.dp))
             OutlinedTextField(value = apiKey, onValueChange = { apiKey = it }, label = { Text("API Key") }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
             Spacer(Modifier.height(6.dp))
             OutlinedTextField(value = model, onValueChange = { model = it }, label = { Text("Model") }, placeholder = { Text("deepseek-chat / gpt-4o-mini") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             Spacer(Modifier.height(8.dp))
-            Button(onClick = { viewModel.saveByokConfig(baseUrl, apiKey, model) }) { Text("保存翻译配置") }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+              Button(onClick = { viewModel.saveByokConfig(baseUrl, apiKey, model) }) { Text("保存配置") }
+              OutlinedButton(
+                enabled = !state.isTestingByok,
+                onClick = { viewModel.testByokConnection(baseUrl, apiKey, model) },
+              ) {
+                if (state.isTestingByok) {
+                  CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
+                  Spacer(Modifier.width(6.dp))
+                }
+                Text("测试连接")
+              }
+            }
           }
 
           // Network & Optional Self-hosted Cloudflare Worker Accelerator
           SectionCard {
             Text("国内加速代理与分片源（可选）", style = GitReelTypography.hook, color = colors.textPrimary)
-            Text("填入你自建的 Cloudflare Worker 地址后，GitHub API / Device 登录 / 封面图片自动走白名单加速；留空则直连。", style = GitReelTypography.chip, color = colors.textMuted)
+            Text("填入你自建的 Cloudflare Worker 地址后，GitHub API / Device 登录 / README / 封面图片自动走白名单加速；留空则直连。", style = GitReelTypography.chip, color = colors.textMuted)
             Spacer(Modifier.height(8.dp))
             var workerUrl by remember(preferences.customWorkerUrl) { mutableStateOf(preferences.customWorkerUrl) }
             var shardUrl by remember(preferences.customShardBaseUrl) { mutableStateOf(preferences.customShardBaseUrl) }
             OutlinedTextField(value = workerUrl, onValueChange = { workerUrl = it }, label = { Text("Cloudflare Worker 加速域名") }, placeholder = { Text("https://gitreel.yourname.workers.dev") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            if (workerUrl.isNotBlank() && !workerUrl.trim().startsWith("https://")) {
+              Text("提示：Worker 地址必须以 https:// 开头，否则不会生效", style = GitReelTypography.chip, color = colors.danger)
+            }
             Spacer(Modifier.height(6.dp))
-            OutlinedTextField(value = shardUrl, onValueChange = { shardUrl = it }, label = { Text("自定义分片源 Base URL") }, placeholder = { Text("https://raw.githubusercontent.com/<you>/gitreel/data") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(value = shardUrl, onValueChange = { shardUrl = it }, label = { Text("自定义分片源 Base URL") }, placeholder = { Text("https://fastly.jsdelivr.net/gh/LERNEN814/gitreel@data") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            if (shardUrl.isNotBlank() && !shardUrl.trim().startsWith("https://")) {
+              Text("提示：分片源 URL 必须以 https:// 开头", style = GitReelTypography.chip, color = colors.danger)
+            }
             Spacer(Modifier.height(8.dp))
             Button(onClick = { viewModel.saveNetworkConfig(workerUrl, shardUrl) }) { Text("保存网络配置") }
           }

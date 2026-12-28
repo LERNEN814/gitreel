@@ -10,6 +10,11 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.IOException
 
+class DeviceFlowException(
+  val errorCode: String,
+  val errorDescription: String? = null,
+) : IOException(errorDescription?.takeIf { it.isNotBlank() } ?: errorCode)
+
 @Serializable
 data class DeviceCodeSession(
   @SerialName("device_code") val deviceCode: String,
@@ -18,6 +23,17 @@ data class DeviceCodeSession(
   @SerialName("expires_in") val expiresInSec: Int = 900,
   val interval: Int = 5,
   val clientId: String = "",
+)
+
+@Serializable
+private data class DeviceCodeWireResponse(
+  @SerialName("device_code") val deviceCode: String? = null,
+  @SerialName("user_code") val userCode: String? = null,
+  @SerialName("verification_uri") val verificationUri: String? = null,
+  @SerialName("expires_in") val expiresInSec: Int = 900,
+  val interval: Int = 5,
+  val error: String? = null,
+  @SerialName("error_description") val errorDescription: String? = null,
 )
 
 @Serializable
@@ -40,9 +56,10 @@ class DeviceAuthClient(
     clientId: String,
     scope: String = "public_repo user:follow",
   ): DeviceCodeSession = withContext(Dispatchers.IO) {
-    require(clientId.isNotBlank()) { "GitHub OAuth Client ID is required" }
+    val cleanId = clientId.trim()
+    require(cleanId.isNotBlank()) { "GitHub OAuth Client ID is required" }
     val form = FormBody.Builder()
-      .add("client_id", clientId)
+      .add("client_id", cleanId)
       .add("scope", scope)
       .build()
     val req = Request.Builder()
@@ -52,16 +69,36 @@ class DeviceAuthClient(
       .post(form)
       .build()
     httpClient.newCall(req).execute().use { res ->
-      if (!res.isSuccessful) throw IOException("Device code HTTP ${res.code}")
-      val parsed = json.decodeFromString(DeviceCodeSession.serializer(), res.body?.string().orEmpty())
-      parsed.copy(clientId = clientId)
+      val body = res.body?.string().orEmpty()
+      val parsed = runCatching {
+        json.decodeFromString(DeviceCodeWireResponse.serializer(), body)
+      }.getOrNull()
+
+      val errorCode = parsed?.error
+      if (!errorCode.isNullOrBlank()) {
+        throw DeviceFlowException(errorCode, parsed.errorDescription)
+      }
+      if (!res.isSuccessful) {
+        throw GitHubHttpException(res.code, "Device code HTTP ${res.code}")
+      }
+      if (parsed == null || parsed.deviceCode.isNullOrBlank() || parsed.userCode.isNullOrBlank() || parsed.verificationUri.isNullOrBlank()) {
+        throw DeviceFlowException("invalid_device_response", "GitHub 未返回有效的设备授权码")
+      }
+      DeviceCodeSession(
+        deviceCode = parsed.deviceCode,
+        userCode = parsed.userCode,
+        verificationUri = parsed.verificationUri,
+        expiresInSec = parsed.expiresInSec,
+        interval = parsed.interval,
+        clientId = cleanId,
+      )
     }
   }
 
   suspend fun pollAccessToken(clientId: String, deviceCode: String): DeviceTokenPollResponse =
     withContext(Dispatchers.IO) {
       val form = FormBody.Builder()
-        .add("client_id", clientId)
+        .add("client_id", clientId.trim())
         .add("device_code", deviceCode)
         .add("grant_type", "urn:ietf:params:oauth:grant-type:device_code")
         .build()
@@ -72,8 +109,13 @@ class DeviceAuthClient(
         .post(form)
         .build()
       httpClient.newCall(req).execute().use { res ->
-        if (!res.isSuccessful) throw IOException("Device token poll HTTP ${res.code}")
-        json.decodeFromString(DeviceTokenPollResponse.serializer(), res.body?.string().orEmpty())
+        val body = res.body?.string().orEmpty()
+        val parsed = runCatching {
+          json.decodeFromString(DeviceTokenPollResponse.serializer(), body)
+        }.getOrNull()
+        if (parsed != null) return@use parsed
+        if (!res.isSuccessful) throw GitHubHttpException(res.code, "Device token poll HTTP ${res.code}")
+        throw IOException("无法解析 GitHub 授权响应")
       }
     }
 }

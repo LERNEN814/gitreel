@@ -211,3 +211,42 @@ test("build-pool scales full capacity >= 3500, merges 7-day rolling pool, and st
   assert.equal(text.length, 2048);
   assert.ok(pulledChunks <= 5, `Expected early cancel after ~2-3 chunks, pulled ${pulledChunks}`);
 });
+
+test("writeShards balances 40/40/<=20 tiers when slicing multi-tier shards instead of taking all gems first", async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "gitreel-balance-"));
+  try {
+    const mk = (id, tier) => ({
+      id,
+      full_name: `org${id}/repo${id}`,
+      stars: tier === "gem" ? 300 : tier === "rising" ? 4000 : 25000,
+      forks: 20,
+      language: "Rust",
+      tier,
+      quality_score: 80,
+      velocity_score: 20,
+      created_at: "2026-12-10T00:00:00Z",
+      pushed_at: "2026-12-26T00:00:00Z",
+      hook_en: `Repo ${id}`,
+      summary_en: `Summary ${id}`,
+      media: [{ type: "img", url: `https://raw.githubusercontent.com/org${id}/repo${id}/main/a.png`, kind: "shot" }],
+      default_branch: "main",
+      channels: ["recommend", tier === "gem" ? "gems" : tier === "rising" ? "rising" : "tools", "rust"],
+    });
+    // Ordered all gems first, then rising, then classic — exact output order of selectTieredPool
+    const items = [
+      ...Array.from({ length: 150 }, (_, i) => mk(i + 1, "gem")),
+      ...Array.from({ length: 150 }, (_, i) => mk(200 + i, "rising")),
+      ...Array.from({ length: 60 }, (_, i) => mk(400 + i, "classic")),
+    ];
+    const { manifest } = await writeShards(items, tmpDir, { maxPerShard: 100 });
+    const tb = manifest.shards.recommend.tier_breakdown;
+    assert.equal(manifest.shards.recommend.count, 100);
+    assert.equal(tb.gem, 40, `Expected 40 gems in recommend shard, got ${tb.gem}`);
+    assert.equal(tb.rising, 40, `Expected 40 rising in recommend shard, got ${tb.rising}`);
+    assert.equal(tb.classic, 20, `Expected 20 classic in recommend shard, got ${tb.classic}`);
+    // gems-only shard remains 100% gems
+    assert.equal(manifest.shards.gems.tier_breakdown.gem, 100);
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});

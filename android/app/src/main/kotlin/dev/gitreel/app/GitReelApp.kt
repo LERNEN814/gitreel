@@ -53,8 +53,9 @@ class AppContainer(private val app: Application) {
 
   val okHttpClient: OkHttpClient = OkHttpClient.Builder()
     .addInterceptor(WorkerRoutingInterceptor { preferencesState.value.customWorkerUrl.ifBlank { null } })
-    .connectTimeout(8, TimeUnit.SECONDS)
-    .readTimeout(12, TimeUnit.SECONDS)
+    .connectTimeout(15, TimeUnit.SECONDS)
+    .readTimeout(20, TimeUnit.SECONDS)
+    .writeTimeout(15, TimeUnit.SECONDS)
     .build()
 
   val imageLoader = MediaPreloader.buildImageLoader(app, okHttpClient)
@@ -85,9 +86,11 @@ class AppContainer(private val app: Application) {
       buildList {
         if (prefs.customWorkerUrl.isNotBlank()) add("${prefs.customWorkerUrl}/shards")
         if (prefs.customShardBaseUrl.isNotBlank()) add(prefs.customShardBaseUrl)
-        if (!BuildConfig.DEFAULT_SHARD_BASE_URL.contains("your-org")) {
-          add(BuildConfig.DEFAULT_SHARD_BASE_URL)
+        if (BuildConfig.DEFAULT_JSDELIVR_BASE_URL.isNotBlank() && !BuildConfig.DEFAULT_JSDELIVR_BASE_URL.contains("your-org")) {
           add(BuildConfig.DEFAULT_JSDELIVR_BASE_URL)
+        }
+        if (BuildConfig.DEFAULT_SHARD_BASE_URL.isNotBlank() && !BuildConfig.DEFAULT_SHARD_BASE_URL.contains("your-org")) {
+          add(BuildConfig.DEFAULT_SHARD_BASE_URL)
         }
       }
     },

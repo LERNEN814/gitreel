@@ -1,5 +1,9 @@
 package dev.gitreel.app
 
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -16,12 +20,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.gitreel.app.data.local.ReadmeCacheEntity
 import dev.gitreel.app.data.model.RepoCard
 import dev.gitreel.app.data.model.ThemeMode
+import dev.gitreel.app.data.repo.SyncOutcome
 import dev.gitreel.app.domain.FeedbackSignal
 import dev.gitreel.app.ui.detail.RepoDetailSheet
 import dev.gitreel.app.ui.detail.RepoDetailViewModel
@@ -89,12 +95,36 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
+private fun rememberIsMeteredNetwork(): Boolean {
+  val context = LocalContext.current
+  val cm = remember(context) { context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager }
+  var metered by remember { mutableStateOf(runCatching { cm?.isActiveNetworkMetered ?: false }.getOrDefault(false)) }
+
+  DisposableEffect(cm) {
+    if (cm == null) return@DisposableEffect onDispose {}
+    val callback = object : ConnectivityManager.NetworkCallback() {
+      override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+        metered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+      }
+
+      override fun onLost(network: Network) {
+        metered = runCatching { cm.isActiveNetworkMetered }.getOrDefault(false)
+      }
+    }
+    runCatching { cm.registerDefaultNetworkCallback(callback) }
+    onDispose { runCatching { cm.unregisterNetworkCallback(callback) } }
+  }
+  return metered
+}
+
+@Composable
 private fun GitReelRoot(
   container: AppContainer,
   prefs: dev.gitreel.app.data.model.UserPreferences,
   authState: dev.gitreel.app.data.repo.AuthState,
 ) {
   val scope = rememberCoroutineScope()
+  val isMeteredNetwork = rememberIsMeteredNetwork()
   var route by remember { mutableStateOf<AppRoute>(AppRoute.Home) }
   var seeded by remember { mutableStateOf(false) }
   var globalDetailRepo by remember { mutableStateOf<RepoCard?>(null) }
@@ -103,7 +133,10 @@ private fun GitReelRoot(
     container.ensureSeeded()
     seeded = true
     container.authRepository.refreshSession()
-    container.syncEngine.syncManifestAndChannel("recommend")
+    val outcome = container.syncEngine.syncManifestAndChannel("recommend")
+    if (outcome is SyncOutcome.Updated) {
+      container.feedRepository.rebuildLoadedChannels()
+    }
   }
 
   if (!seeded) return
@@ -128,6 +161,14 @@ private fun GitReelRoot(
       },
       fetchRemoteStarredIds = {
         runCatching { container.apiClient.fetchStarredRepos().map { it.id }.toSet() }.getOrNull()
+      },
+      onLoginSucceeded = {
+        container.appScope.launch {
+          val recalled = container.personalRecallService.enrichAndIngestForSignedInUser()
+          if (recalled.isNotEmpty()) {
+            container.feedRepository.rebuildLoadedChannels()
+          }
+        }
       },
     )
   }
@@ -179,6 +220,8 @@ private fun GitReelRoot(
       preferencesStore = container.preferencesStore,
       authRepository = container.authRepository,
       onRadarsChanged = { homeVm.refreshChannelTabs() },
+      byokTranslator = container.byokTranslatorClient,
+      syncPoolNow = { container.syncEngine.syncManifestAndChannel("recommend") },
     )
   }
 
@@ -194,7 +237,7 @@ private fun GitReelRoot(
         viewModel = homeVm,
         preferences = prefs,
         authState = authState,
-        isMeteredNetwork = container.mediaPreloader.isMeteredNetwork(),
+        isMeteredNetwork = isMeteredNetwork,
         imageLoader = container.imageLoader,
         videoPlayer = container.sharedVideoPlayer,
         onOpenSearch = { route = AppRoute.Search },
@@ -242,12 +285,16 @@ private fun GitReelRoot(
         imageLoader = container.imageLoader,
         videoPlayer = container.sharedVideoPlayer,
         workerBaseUrl = prefs.customWorkerUrl.ifBlank { null },
-        isMeteredNetwork = container.mediaPreloader.isMeteredNetwork(),
+        isMeteredNetwork = isMeteredNetwork,
         onFollowToggle = { homeVm.onFollowTap(r.login) },
         onStarTap = { homeVm.onStarTap(it) },
         onDoubleTapStar = { homeVm.onStarTap(it, forceStar = true) },
         onForkTap = { homeVm.onForkTap(it) },
         onWatchLaterTap = { homeVm.onWatchLaterTap(it) },
+        onTopicClick = { topic ->
+          homeVm.addQuickRadarFromTopic(topic)
+          route = AppRoute.Home
+        },
         onOpenDetail = { globalDetailRepo = it },
         onBack = { route = AppRoute.Home },
       )
@@ -296,6 +343,7 @@ private fun GitReelRoot(
       authRepository = container.authRepository,
       savedClientId = prefs.githubClientId,
       onSaveClientId = { cid -> scope.launch { container.preferencesStore.setGithubClientId(cid) } },
+      onOpenNetworkSettings = { route = AppRoute.MeAndSettings(2) },
       onFinished = { ok -> homeVm.dismissLoginSheet(ok) },
     )
   }

@@ -86,4 +86,42 @@ class FeedRepositoryBufferTest {
     val afterTopUp = repository.observeChannelFeed("recommend").first()
     assertTrue("Ahead count should top up when < 8 remaining", afterTopUp.cards.size - nearEndIndex - 1 >= 15)
   }
+
+  @Test
+  fun rebuildLoadedChannels_andRemoveTasteTag_updatesLiveFeedImmediately() = runTest {
+    var prefs = UserPreferences(tierBias = 2, exploreBias = 2)
+    val repoStore = InMemoryFeedStorage(sampleRepos(60))
+    repoStore.saveTasteProfile(
+      TasteProfile(
+        langWeights = mapOf("rust" to 3.0, "kotlin" to 2.0),
+        topicWeights = mapOf("ai" to 2.5),
+        updatedAtMs = 1_798_372_800_000L,
+      ),
+    )
+    val repository = FeedRepository(
+      storage = repoStore,
+      preferencesProvider = { prefs },
+      nowProvider = { 1_798_372_800_000L },
+    )
+
+    repository.ensureChannelReady("recommend")
+    assertTrue(repository.observeChannelFeed("recommend").first().cards.isNotEmpty())
+
+    // Remove a specific taste tag -> persisted and live queue rebuilt
+    repository.removeTasteTag("lang", "rust")
+    assertTrue("rust" !in repoStore.getTasteProfile().langWeights)
+    assertTrue("kotlin" in repoStore.getTasteProfile().langWeights)
+
+    // Block keyword and confirm cached queue filters it out on cold ensureChannelReady
+    val targetWord = "app2"
+    repoStore.addBlock("keyword", targetWord, 1_798_372_800_000L)
+    val freshRepo = FeedRepository(
+      storage = repoStore,
+      preferencesProvider = { prefs },
+      nowProvider = { 1_798_372_800_000L },
+    )
+    freshRepo.ensureChannelReady("recommend")
+    val loaded = freshRepo.observeChannelFeed("recommend").first().cards
+    assertTrue("Blocked keyword must not survive cached queue load", loaded.none { it.fullName.contains(targetWord) })
+  }
 }

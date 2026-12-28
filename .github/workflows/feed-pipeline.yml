@@ -23,13 +23,17 @@ jobs:
         with:
           node-version: 22
 
-      - name: Restore incremental translation cache
+      - name: Compute daily cache date
+        id: cache-date
+        run: echo "day=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore incremental translation & rolling pool cache
         uses: actions/cache@v4
         with:
           path: pipeline/state
-          key: gitreel-translate-cache-${{ github.run_id }}
+          key: gitreel-state-${{ steps.cache-date.outputs.day }}
           restore-keys: |
-            gitreel-translate-cache-
+            gitreel-state-
 
       - name: Run pipeline tests
         working-directory: pipeline
@@ -46,6 +50,7 @@ jobs:
 
       - name: Publish shards to orphan data branch
         run: |
+          test -s pipeline/out/manifest.json || { echo "manifest.json missing or empty"; exit 1; }
           git config user.name "gitreel-bot"
           git config user.email "bot@gitreel.local"
           TMP_DIR=$(mktemp -d)

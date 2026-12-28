@@ -137,6 +137,38 @@ async function writeJsonAtomic(filePath, obj) {
   return { text, bytes: Buffer.byteLength(text, "utf8"), sha256 };
 }
 
+function selectBalancedSlice(pool, maxCount) {
+  if (pool.length <= maxCount) return pool;
+  const gems = pool.filter((it) => it.tier === "gem");
+  const rising = pool.filter((it) => it.tier === "rising");
+  const classic = pool.filter((it) => it.tier === "classic");
+
+  // Single-tier shards (e.g., gems or rising channel) just take top maxCount directly
+  const nonEmptyTiers = [gems, rising, classic].filter((arr) => arr.length > 0).length;
+  if (nonEmptyTiers <= 1) return pool.slice(0, maxCount);
+
+  const capClassic = Math.floor(maxCount * 0.2);
+  const targetGem = Math.round(maxCount * 0.4);
+  const targetRising = maxCount - targetGem - capClassic;
+
+  const picked = [
+    ...gems.slice(0, targetGem),
+    ...rising.slice(0, targetRising),
+    ...classic.slice(0, capClassic),
+  ];
+  if (picked.length < maxCount) {
+    const used = new Set(picked.map((it) => it.id));
+    for (const it of [...gems, ...rising]) {
+      if (picked.length >= maxCount) break;
+      if (!used.has(it.id)) {
+        used.add(it.id);
+        picked.push(it);
+      }
+    }
+  }
+  return picked;
+}
+
 export async function writeShards(
   items,
   outDir,
@@ -153,9 +185,8 @@ export async function writeShards(
   const shardFiles = [];
 
   for (const chan of SHARD_CHANNELS) {
-    const subset = compacted
-      .filter((it) => chan === "recommend" || it.channels.includes(chan))
-      .slice(0, maxPerShard);
+    const matching = compacted.filter((it) => chan === "recommend" || it.channels.includes(chan));
+    const subset = selectBalancedSlice(matching, maxPerShard);
     if (!subset.length) continue;
 
     const relPath = `shards/${chan}.json`;
