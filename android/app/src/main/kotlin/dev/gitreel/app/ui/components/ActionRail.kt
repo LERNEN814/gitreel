@@ -12,8 +12,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.automirrored.outlined.CallSplit
@@ -69,7 +72,7 @@ fun ActionRail(
 
   Column(
     horizontalAlignment = Alignment.CenterHorizontally,
-    verticalArrangement = Arrangement.spacedBy(18.dp),
+    verticalArrangement = Arrangement.spacedBy(12.dp),
     modifier = modifier,
   ) {
     // Author avatar with quick + follow badge
@@ -161,8 +164,10 @@ private fun RailButton(
   Column(
     horizontalAlignment = Alignment.CenterHorizontally,
     modifier = Modifier
-      .clip(CircleShape)
-      .clickable(onClick = onClick),
+      .widthIn(min = 48.dp)
+      .clip(RoundedCornerShape(12.dp))
+      .clickable(onClick = onClick)
+      .padding(horizontal = 4.dp, vertical = 4.dp),
   ) {
     Icon(
       imageVector = icon,
@@ -178,6 +183,7 @@ private fun RailButton(
       style = GitReelTypography.statsMono.copy(fontSize = 11.5.sp),
       color = colors.textSecondary,
       maxLines = 1,
+      softWrap = false,
     )
   }
 }
